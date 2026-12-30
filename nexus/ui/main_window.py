@@ -152,6 +152,26 @@ class _SaveBackupWorker(QThread):
         self.finished_msg.emit(ok, msg)
 
 
+class _SupabasePushWorker(QThread):
+    finished_sync = pyqtSignal(bool, str)
+
+    def __init__(self, db: GameDatabase, url: str, key: str):
+        super().__init__()
+        self._db = db
+        self._url = url
+        self._key = key
+
+    def run(self):
+        try:
+            from ..supabase_sync import SupabaseSyncClient
+
+            client = SupabaseSyncClient(self._url, self._key)
+            ok, msg = client.push_library(self._db, app_version=APP_VERSION)
+            self.finished_sync.emit(ok, msg)
+        except Exception as exc:
+            self.finished_sync.emit(False, str(exc))
+
+
 class _WallpaperHost(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -235,6 +255,7 @@ class MainWindow(QMainWindow):
         self._start_maximized = bool(self.db.get_setting("window_maximized", False))
         self._art_worker: Optional[_AutoArtWorker] = None
         self._save_backup_worker: Optional[_SaveBackupWorker] = None
+        self._supabase_sync_worker: Optional[_SupabasePushWorker] = None
         self._launcher_scan_worker: Optional[_LauncherScanWorker] = None
         self._update_check_worker: Optional[_UpdateCheckWorker] = None
         self._update_result: Optional[UpdateCheckResult] = None
@@ -996,17 +1017,38 @@ class MainWindow(QMainWindow):
                     folders=self._get_game_folders(sel.id),
                 )
 
-    # ---------- Cloud Auto-Sync ----------
+    # ---------- Cloud Auto-Sync (Local Folder + Supabase) ----------
     def _schedule_cloud_sync(self) -> None:
-        if self.db.get_setting("cloud_sync_enabled", False) and str(self.db.get_setting("cloud_sync_dir", "")).strip():
+        local_on = bool(self.db.get_setting("cloud_sync_enabled", False)) and bool(
+            str(self.db.get_setting("cloud_sync_dir", "")).strip()
+        )
+        sb_on = (
+            bool(self.db.get_setting("supabase_auto_sync", False))
+            and bool(str(self.db.get_setting("supabase_url", "")).strip())
+            and bool(str(self.db.get_setting("supabase_key", "")).strip())
+            and bool(str(self.db.get_setting("supabase_user_id", "")).strip())
+        )
+        if local_on or sb_on:
             self._cloud_sync_timer.start()
 
     def _flush_cloud_sync(self) -> None:
-        if not self.db.get_setting("cloud_sync_enabled", False):
-            return
-        sync_dir = str(self.db.get_setting("cloud_sync_dir", "")).strip()
-        if sync_dir:
-            self.cloud_sync.push_sync(self.db, Path(sync_dir))
+        if self.db.get_setting("cloud_sync_enabled", False):
+            sync_dir = str(self.db.get_setting("cloud_sync_dir", "")).strip()
+            if sync_dir:
+                self.cloud_sync.push_sync(self.db, Path(sync_dir))
+
+        sb_url = str(self.db.get_setting("supabase_url", "") or "").strip()
+        sb_key = str(self.db.get_setting("supabase_key", "") or "").strip()
+        sb_uid = str(self.db.get_setting("supabase_user_id", "") or "").strip()
+        if (
+            self.db.get_setting("supabase_auto_sync", False)
+            and sb_url
+            and sb_key
+            and sb_uid
+            and (self._supabase_sync_worker is None or not self._supabase_sync_worker.isRunning())
+        ):
+            self._supabase_sync_worker = _SupabasePushWorker(self.db, sb_url, sb_key)
+            self._supabase_sync_worker.start()
 
     def _refresh_wallpaper(
         self,
@@ -2652,6 +2694,8 @@ class MainWindow(QMainWindow):
             self._update_check_worker.wait(500)
         if self._save_backup_worker and self._save_backup_worker.isRunning():
             self._save_backup_worker.wait(1000)
+        if self._supabase_sync_worker and self._supabase_sync_worker.isRunning():
+            self._supabase_sync_worker.wait(2500)
         self.gamepad.stop()
         self.discord_rpc.close()
         self._flush_cloud_sync()

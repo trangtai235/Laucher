@@ -8,6 +8,14 @@ from .config import DEFAULT_SETTINGS
 from .models import Game, GameFolder, GameLauncherApp, PlaySession, now_iso
 
 
+_SENSITIVE_SETTING_KEYS = {
+    "supabase_access_token",
+    "supabase_refresh_token",
+    "supabase_expires_at",
+    "supabase_key",
+}
+
+
 class GameDatabase:
     def __init__(self, db_path: Path):
         self.db_path = Path(db_path)
@@ -478,7 +486,7 @@ class GameDatabase:
                 pass
         return merged
 
-    def export_to_json(self, dest_path: Path) -> int:
+    def export_payload_dict(self) -> dict[str, Any]:
         games = self.list_games(include_hidden=True)
         launchers = self.list_launchers(pinned_only=False)
         folders = self.list_folders()
@@ -492,11 +500,15 @@ class GameDatabase:
             for gid in gids:
                 game_folder_names.setdefault(gid, []).append(fname)
 
-        payload = {
+        safe_settings = {
+            k: v for k, v in self.get_all_settings().items() if k not in _SENSITIVE_SETTING_KEYS
+        }
+
+        return {
             "version": 3,
             "exported_at": now_iso(),
             "scan_folders": self.get_scan_folders(),
-            "settings": self.get_all_settings(),
+            "settings": safe_settings,
             "folders": [
                 {
                     "name": f.name,
@@ -559,12 +571,14 @@ class GameDatabase:
                 for l in launchers
             ],
         }
+
+    def export_to_json(self, dest_path: Path) -> int:
+        payload = self.export_payload_dict()
         dest_path.parent.mkdir(parents=True, exist_ok=True)
         dest_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-        return len(games)
+        return len(payload["games"])
 
-    def import_from_json(self, src_path: Path) -> tuple[int, int]:
-        raw = json.loads(src_path.read_text(encoding="utf-8"))
+    def import_payload_dict(self, raw: dict[str, Any]) -> tuple[int, int]:
         # Restore folders first (skip duplicates case-insensitively)
         for fitem in raw.get("folders", []) if isinstance(raw, dict) else []:
             if not isinstance(fitem, dict):
@@ -677,6 +691,12 @@ class GameDatabase:
                 )
             )
         return imported, skipped
+
+    def import_from_json(self, src_path: Path) -> tuple[int, int]:
+        raw = json.loads(src_path.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict):
+            return 0, 0
+        return self.import_payload_dict(raw)
 
     # ---------- Game Launchers CRUD ----------
     @staticmethod

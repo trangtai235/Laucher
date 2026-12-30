@@ -1,4 +1,4 @@
-# Nexus Game Launcher (v0.1.0)
+# Nexus Game Launcher (v0.1.1)
 
 Trình quản lý & khởi chạy trò chơi tập trung cho laptop Windows — **siêu gọn nhẹ, cuộn mượt 500+ game**, 5 tông màu gaming đổi tức thì, tìm nhanh toàn cục kiểu Spotlight (`Alt+Space`), Game Mode tối ưu laptop, đồng bộ đám mây OneDrive/Google Drive, tự động quét game & launcher khác, và **tự động cập nhật theo GitHub Releases**.
 
@@ -37,6 +37,7 @@ pip install pyinstaller
 *(Nếu máy có cài Inno Setup 6, script sẽ xuất thêm `NexusGameLauncher-Setup-vX.Y.Z.exe` cùng Portable `.zip` và `SHA256SUMS.txt` tại `dist\release\`.)*
 
 ## Tính năng nổi bật
+- **Đồng bộ Cloud qua Supabase (v0.1.1):** Hỗ trợ kết nối **Supabase Auth + Postgres + Row Level Security (RLS)** trực tiếp bằng HTTPS `requests` (0 thư viện ngoài, giữ nguyên độ nhẹ offline-first SQLite). Tích hợp sẵn nút **`Kiểm tra kết nối`**, **`Sao chép SQL tạo bảng`**, **`Mở SQL Editor`**, đăng nhập/đăng ký, đẩy/tải 1 chạm và **tự động đồng bộ nền** khi thư viện thay đổi. File schema chuẩn bảo mật: [schema.sql](supabase/schema.sql). Tự lọc bỏ token & key khỏi payload đồng bộ/sao lưu JSON.
 - **Chuyên nghiệp hóa giao diện & Tiện ích gaming mới (v0.1.0):**
   - **Sửa triệt để lỗi hiển thị UI:** Hết cắt chữ trên hộp thoại Cập nhật (`Mở GitHub` / `Lịch sử phiên bản` chuyển lên thanh phụ phía trên nút hành động); sửa cắt dấu tiếng Việt ở ô nhập & nút (`Chọn...`, `Google`); thêm dấu tích `✓` sắc nét cho `QCheckBox`/checklist, mũi tên `▾` cho `QComboBox`, và thanh trượt **`QSlider` gaming** bo tròn (tất cả vẽ bằng Pillow PNG siêu nhẹ, không cần `QtSvg`).
   - **Tối ưu cho laptop màn hình nhỏ (`1366×768`):** Tự co vừa vùng màn hình làm việc, **tự lưu kích thước / phóng to cửa sổ**, **thu gọn Sidebar (`Ctrl+B` hoặc nút `☰`)**, cuộn ngang `LauncherDock` bằng con lăn chuột không bị cắt mép, ô tìm kiếm thoáng hơn, và bảng `DetailPanel` gọn gàng hiện đủ nút thao tác không cần cuộn.

@@ -359,10 +359,19 @@ def main():
     doc_st.grab().save(str(OUT_DIR / "ui_v010_doctor_storage.png"))
     doc_st.close()
 
+    # v0.1.1 Settings -> Thư viện & Cloud (Supabase Cloud Sync card)
+    db.set_setting("supabase_url", "https://example-project.supabase.co")
+    db.set_setting("supabase_key", "sb_publishable_demo_preview")
+    sd_sb = SettingsDialog(db, initial_tab=2, parent=win)
+    sd_sb.show()
+    pump(app, 12)
+    sd_sb.grab().save(str(OUT_DIR / "ui_v011_settings_supabase.png"))
+    sd_sb.close()
+
     win._force_quit = True
     win._cleanup_resources()
     tmp_data.cleanup()
-    print("Rendered v0.1.0 screenshots to:", OUT_DIR)
+    print("Rendered v0.1.1 screenshots to:", OUT_DIR)
 
 
 if __name__ == "__main__":

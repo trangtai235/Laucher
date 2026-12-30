@@ -200,6 +200,15 @@ DEFAULT_SETTINGS = {
     "last_section_kind": "collection",
     "last_section_value": "all",
     "play_reminder_minutes": 0,
+    "supabase_url": "",
+    "supabase_key": "",
+    "supabase_email": "",
+    "supabase_user_id": "",
+    "supabase_access_token": "",
+    "supabase_refresh_token": "",
+    "supabase_expires_at": 0,
+    "supabase_auto_sync": False,
+    "supabase_last_sync": "",
 }
 
 CARD_SIZES = {
