@@ -42,7 +42,42 @@ ARTWORK_ALIASES = {
     "minecraft": "Minecraft",
     "fortnite": "Fortnite",
     "roblox": "Roblox",
+    "fivem": "FiveM",
+    "rockstar games launcher": "Rockstar Games Launcher",
+    "metatft": "MetaTFT",
 }
+
+_SKIP_AUTO_FETCH_WORDS = ("setup", "installer", "unins", "updater", "redist", "directx")
+_STOP_WORDS = {"the", "of", "and", "a", "an", "for", "in", "on", "to", "edition", "game", "games", "video"}
+
+
+def should_auto_fetch_title(title: str) -> bool:
+    norm = normalize_search_text(title)
+    if not norm:
+        return False
+    if norm == "spacewar":
+        return False
+    words = norm.split()
+    if any(bad in words or bad in norm for bad in _SKIP_AUTO_FETCH_WORDS):
+        return False
+    if "launcher" in words and norm not in ("heroic games launcher",):
+        return False
+    return True
+
+
+def is_relevant_artwork_match(query: str, candidate_name: str) -> bool:
+    qn = normalize_search_text(query)
+    cn = normalize_search_text(candidate_name)
+    if not qn or not cn:
+        return False
+    if qn in cn or cn in qn:
+        return True
+    q_tokens = [t for t in qn.split() if len(t) >= 2 and t not in _STOP_WORDS]
+    if not q_tokens:
+        return False
+    c_tokens = set(t for t in cn.split() if len(t) >= 2)
+    hits = sum(1 for t in q_tokens if t in c_tokens or any(t in ct for ct in c_tokens))
+    return (hits / len(q_tokens)) >= 0.5
 
 EXACT_WIKI_PAGES = {
     "league of legends": "League_of_Legends",
@@ -343,7 +378,10 @@ def search_game_artwork(query: str, timeout: float = 8.0) -> list[dict]:
 
     def _append_unique(items: list[dict]) -> None:
         for it in items:
-            key = f"{it.get('source', '')}:{it.get('name', '').strip().lower()}"
+            cname = it.get("name", "").strip()
+            if cname and not is_relevant_artwork_match(norm_query, cname):
+                continue
+            key = f"{it.get('source', '')}:{cname.lower()}"
             if key not in seen_names:
                 seen_names.add(key)
                 results.append(it)

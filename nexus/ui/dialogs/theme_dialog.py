@@ -6,11 +6,14 @@ from PyQt5.QtWidgets import (
     QCheckBox,
     QColorDialog,
     QDialog,
+    QFileDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
     QLineEdit,
     QPushButton,
+    QScrollArea,
+    QSlider,
     QVBoxLayout,
     QWidget,
 )
@@ -136,8 +139,16 @@ class _ThemePreviewCard(QWidget):
 
 class ThemeCustomizerDialog(QDialog):
     preview_changed = pyqtSignal(dict)  # emits normalized 5-key color dict
+    wallpaper_preview_changed = pyqtSignal(str, int, int)  # path, dim, blur
 
-    def __init__(self, initial_colors: Optional[dict] = None, parent=None):
+    def __init__(
+        self,
+        initial_colors: Optional[dict] = None,
+        initial_wallpaper: str = "",
+        initial_dim: int = 72,
+        initial_blur: int = 8,
+        parent=None,
+    ):
         super().__init__(parent)
         base = initial_colors if isinstance(initial_colors, dict) and initial_colors else get_custom_theme_colors()
         self._colors: dict[str, str] = {
@@ -145,20 +156,32 @@ class ThemeCustomizerDialog(QDialog):
             for k in DEFAULT_CUSTOM_THEME_COLORS
         }
         self.result_colors: dict[str, str] = dict(self._colors)
+        self.result_wallpaper_path: str = str(initial_wallpaper or "")
+        self.result_wallpaper_dim: int = max(40, min(92, int(initial_dim)))
+        self.result_wallpaper_blur: int = max(0, min(20, int(initial_blur)))
         self._swatches: dict[str, QPushButton] = {}
         self._hex_edits: dict[str, QLineEdit] = {}
 
-        self.setWindowTitle("Studio Tùy chỉnh Màu giao diện — Nexus Game Launcher")
-        self.resize(680, 700)
-        self.setMinimumSize(600, 640)
+        self.setWindowTitle("Studio Tùy chỉnh Màu & Ảnh nền — Nexus Game Launcher")
+        self.resize(690, 720)
+        self.setMinimumSize(600, 560)
 
-        root = QVBoxLayout(self)
-        root.setContentsMargins(20, 14, 20, 14)
-        root.setSpacing(10)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(20, 14, 20, 14)
+        outer.setSpacing(10)
 
-        hdr = QLabel("Studio Tùy chỉnh Màu giao diện")
+        hdr = QLabel("Studio Tùy chỉnh Màu & Ảnh nền")
         hdr.setStyleSheet("font-size: 18px; font-weight: 800;")
-        root.addWidget(hdr)
+        outer.addWidget(hdr)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        body = QWidget()
+        root = QVBoxLayout(body)
+        root.setContentsMargins(0, 0, 6, 0)
+        root.setSpacing(10)
 
         # Quick presets strip
         preset_card = QFrame()
@@ -255,9 +278,61 @@ class ThemeCustomizerDialog(QDialog):
         self._preview = _ThemePreviewCard()
         root.addWidget(self._preview)
 
+        # Custom wallpaper card
+        wp_card = QFrame()
+        wp_card.setObjectName("MonitorCard")
+        wpl = QVBoxLayout(wp_card)
+        wpl.setContentsMargins(14, 10, 14, 10)
+        wpl.setSpacing(8)
+        wpt = QLabel("ẢNH NỀN TÙY CHỈNH (WALLPAPER)")
+        wpt.setStyleSheet("font-size: 10px; font-weight: 700; color: #7A88A8; letter-spacing: 0.6px;")
+        wpl.addWidget(wpt)
+
+        wp_row = QHBoxLayout()
+        self._wp_edit = QLineEdit(self.result_wallpaper_path)
+        self._wp_edit.setPlaceholderText("Chọn ảnh nền gaming / anime (.png, .jpg, .webp)...")
+        btn_wp_pick = QPushButton("Chọn ảnh...")
+        btn_wp_pick.setObjectName("SecondaryButton")
+        btn_wp_pick.setCursor(Qt.PointingHandCursor)
+        btn_wp_pick.clicked.connect(self._pick_wallpaper)
+        btn_wp_clear = QPushButton("Xóa ảnh")
+        btn_wp_clear.setObjectName("SecondaryButton")
+        btn_wp_clear.setCursor(Qt.PointingHandCursor)
+        btn_wp_clear.clicked.connect(self._clear_wallpaper)
+        wp_row.addWidget(self._wp_edit, 1)
+        wp_row.addWidget(btn_wp_pick)
+        wp_row.addWidget(btn_wp_clear)
+        wpl.addLayout(wp_row)
+
+        sl_row = QHBoxLayout()
+        sl_row.setSpacing(12)
+        self._dim_lbl = QLabel(f"Độ tối: {self.result_wallpaper_dim}%")
+        self._dim_lbl.setFixedWidth(84)
+        self._dim_slider = QSlider(Qt.Horizontal)
+        self._dim_slider.setRange(40, 92)
+        self._dim_slider.setValue(self.result_wallpaper_dim)
+        self._dim_slider.valueChanged.connect(self._on_wp_slider_changed)
+
+        self._blur_lbl = QLabel(f"Độ mờ: {self.result_wallpaper_blur}")
+        self._blur_lbl.setFixedWidth(74)
+        self._blur_slider = QSlider(Qt.Horizontal)
+        self._blur_slider.setRange(0, 20)
+        self._blur_slider.setValue(self.result_wallpaper_blur)
+        self._blur_slider.valueChanged.connect(self._on_wp_slider_changed)
+
+        sl_row.addWidget(self._dim_lbl)
+        sl_row.addWidget(self._dim_slider, 1)
+        sl_row.addWidget(self._blur_lbl)
+        sl_row.addWidget(self._blur_slider, 1)
+        wpl.addLayout(sl_row)
+        root.addWidget(wp_card)
+
         self.chk_live = QCheckBox("Xem thử trực tiếp trên cửa sổ chính")
         self.chk_live.setChecked(True)
         root.addWidget(self.chk_live)
+
+        scroll.setWidget(body)
+        outer.addWidget(scroll, 1)
 
         # Footer
         footer = QHBoxLayout()
@@ -276,7 +351,7 @@ class ThemeCustomizerDialog(QDialog):
         btn_save.clicked.connect(self._on_save)
         footer.addWidget(btn_cancel)
         footer.addWidget(btn_save)
-        root.addLayout(footer)
+        outer.addLayout(footer)
 
         self._refresh_ui(emit_live=False)
 
@@ -308,8 +383,36 @@ class ThemeCustomizerDialog(QDialog):
         if emit_live and self.chk_live.isChecked():
             self.preview_changed.emit(dict(self._colors))
 
+    def _pick_wallpaper(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Chọn ảnh nền giao diện", "", "Hình ảnh (*.png *.jpg *.jpeg *.webp *.bmp)"
+        )
+        if path:
+            self._wp_edit.setText(path)
+            self._emit_wp_preview()
+
+    def _clear_wallpaper(self) -> None:
+        self._wp_edit.clear()
+        self._emit_wp_preview()
+
+    def _on_wp_slider_changed(self) -> None:
+        self._dim_lbl.setText(f"Độ tối: {self._dim_slider.value()}%")
+        self._blur_lbl.setText(f"Độ mờ: {self._blur_slider.value()}")
+        self._emit_wp_preview()
+
+    def _emit_wp_preview(self) -> None:
+        if self.chk_live.isChecked():
+            self.wallpaper_preview_changed.emit(
+                self._wp_edit.text().strip(),
+                int(self._dim_slider.value()),
+                int(self._blur_slider.value()),
+            )
+
     def _on_save(self) -> None:
         for k, ed in self._hex_edits.items():
             self._colors[k] = _normalize_hex(ed.text(), self._colors[k])
         self.result_colors = dict(self._colors)
+        self.result_wallpaper_path = self._wp_edit.text().strip()
+        self.result_wallpaper_dim = int(self._dim_slider.value())
+        self.result_wallpaper_blur = int(self._blur_slider.value())
         self.accept()

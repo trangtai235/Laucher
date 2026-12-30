@@ -121,6 +121,7 @@ class DetailPanel(QWidget):
     folder_add_requested = pyqtSignal(int)      # game_id
     folder_removed = pyqtSignal(int, int)       # game_id, folder_id
     status_changed = pyqtSignal(int, str)       # game_id, status_key
+    extras_requested = pyqtSignal(int)          # game_id (saves & screenshots)
 
     def __init__(self, parent: Optional[QWidget] = None):
         super().__init__(parent)
@@ -298,19 +299,21 @@ class DetailPanel(QWidget):
         self._btn_art = QPushButton("Ảnh bìa")
         self._btn_edit = QPushButton("Chỉnh sửa")
         self._btn_hide = QPushButton("Ẩn game")
+        self._btn_extras = QPushButton("Save && Ảnh chụp")
         self._btn_delete = QPushButton("Xóa game")
         self._btn_delete.setObjectName("DangerButton")
 
-        for b in (self._btn_fav, self._btn_folder, self._btn_art, self._btn_edit, self._btn_hide, self._btn_delete):
+        for b in (self._btn_fav, self._btn_folder, self._btn_art, self._btn_edit, self._btn_hide, self._btn_extras, self._btn_delete):
             b.setCursor(Qt.PointingHandCursor)
             b.setFixedHeight(34)
-            b.setStyleSheet("padding: 4px 8px; font-size: 12px;" if b is not self._btn_delete else "padding: 4px 8px; font-size: 12px;")
+            b.setStyleSheet("padding: 4px 8px; font-size: 12px;")
 
         self._btn_fav.clicked.connect(lambda: self._game and self._game.id and self.favorite_toggled.emit(self._game.id))
         self._btn_folder.clicked.connect(lambda: self._game and self._game.id and self.open_folder_requested.emit(self._game.id))
         self._btn_art.clicked.connect(lambda: self._game and self._game.id and self.artwork_requested.emit(self._game.id))
         self._btn_edit.clicked.connect(lambda: self._game and self._game.id and self.edit_requested.emit(self._game.id))
         self._btn_hide.clicked.connect(lambda: self._game and self._game.id and self.hide_toggled.emit(self._game.id))
+        self._btn_extras.clicked.connect(lambda: self._game and self._game.id and self.extras_requested.emit(self._game.id))
         self._btn_delete.clicked.connect(lambda: self._game and self._game.id and self.delete_requested.emit(self._game.id))
 
         grid.addWidget(self._btn_fav, 0, 0)
@@ -319,6 +322,7 @@ class DetailPanel(QWidget):
         grid.addWidget(self._btn_edit, 1, 1)
         grid.addWidget(self._btn_hide, 2, 0)
         grid.addWidget(self._btn_delete, 2, 1)
+        grid.addWidget(self._btn_extras, 3, 0, 1, 2)
         inner.addLayout(grid)
 
         # Executable path footer

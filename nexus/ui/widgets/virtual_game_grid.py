@@ -274,6 +274,30 @@ class VirtualGameGridView(QListView):
     def row_count(self) -> int:
         return self._model.rowCount()
 
+    def move_selection_by(self, dx: int, dy: int) -> Optional[int]:
+        count = self._model.rowCount()
+        if count <= 0:
+            return None
+        cur_row = self._model.row_for_id(self.selected_game_id) if self.selected_game_id is not None else -1
+        if cur_row < 0:
+            new_row = 0
+        else:
+            cw, _ = CARD_SIZES.get(self.card_size, CARD_SIZES["medium"])
+            cell_w = max(1, cw + _CELL_PAD_X * 2)
+            cols = max(1, self.viewport().width() // cell_w)
+            new_row = cur_row + dx + dy * cols
+            new_row = max(0, min(count - 1, new_row))
+        g = self._model.game_at(new_row)
+        if g and g.id is not None:
+            self.selected_game_id = g.id
+            idx = self._model.index(new_row, 0)
+            self.setCurrentIndex(idx)
+            self.scrollTo(idx)
+            self.viewport().update()
+            self.game_clicked.emit(g.id)
+            return g.id
+        return None
+
     def mouseMoveEvent(self, event):
         if (
             self._drag_game_id is not None

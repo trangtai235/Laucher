@@ -1,4 +1,4 @@
-# Nexus Game Launcher (v0.0.7)
+# Nexus Game Launcher (v0.0.8)
 
 Trình quản lý & khởi chạy trò chơi tập trung cho laptop Windows — **siêu gọn nhẹ, cuộn mượt 500+ game**, 5 tông màu gaming đổi tức thì, tìm nhanh toàn cục kiểu Spotlight (`Alt+Space`), Game Mode tối ưu laptop, đồng bộ đám mây OneDrive/Google Drive, tự động quét game & launcher khác, và **tự động cập nhật theo GitHub Releases**.
 
@@ -37,6 +37,11 @@ pip install pyinstaller
 *(Nếu máy có cài Inno Setup 6, script sẽ xuất thêm `NexusGameLauncher-Setup-vX.Y.Z.exe` cùng Portable `.zip` và `SHA256SUMS.txt` tại `dist\release\`.)*
 
 ## Tính năng nổi bật
+- **Giao diện chuẩn Console (v0.0.8):** Ảnh nền **Wallpaper tùy chỉnh** kèm thanh chỉnh **Độ tối / Độ mờ** ngay trong Studio Màu sắc, Banner **"Tiếp tục chơi"** ở đầu trang *Tất cả game*, và chế độ **Toàn màn hình (`F11`)**.
+- **Sao lưu Save Game & Thư viện Ảnh chụp (v0.0.8):** Tự nén ZIP xoay vòng 5 bản save khi thoát game (có đồng bộ vào Cloud Sync), khôi phục 1 chạm an toàn (chặn zip-slip), và gallery xem ảnh chụp màn hình kèm Lightbox phóng to.
+- **Điều khiển bằng Tay cầm Xbox / XInput (v0.0.8):** Native `xinput1_4.dll` (0 pip) — D-Pad/Stick chọn game, `A` mở game, `B` quay lại, `Y` yêu thích, `LB/RB` chuyển mục & thư mục.
+- **Lọc nhanh kết hợp & Sửa lỗi tải nhầm ảnh bìa (v0.0.8):** Thanh lọc nhanh (`Chưa vào thư mục`, `Chưa chơi`, `Đang cày`, `Chơi hàng ngày`, `Đã phá đảo`, `≥ 4★`), bộ lọc khớp tên ảnh thông minh (tránh gán nhầm ảnh cho *Setup/Launcher*) và nút **`Dùng lại icon .exe gốc`**.
+- **Discord Rich Presence & Smart Background Throttler (v0.0.8):** Hiện game đang chơi trực tiếp lên Discord qua named pipe (0 pip) và tùy chọn tự hạ ưu tiên CPU các app nền nặng (Chrome/Edge/Wallpaper Engine...) lúc chơi rồi khôi phục khi thoát.
 - **5 tông màu gaming + Studio Tùy chỉnh Màu riêng (v0.0.7):** Chọn nhanh *Cyber Nebula*, *Obsidian Gold*, *ROG Crimson*, *Emerald Gaming*, *Nord Dịu Mắt* hoặc mở **`Tùy chỉnh màu...`** để tự phối 5 màu cốt lõi (Accent, Accent 2, Nút Chơi, Nền, Thẻ) kèm xem thử trực tiếp ngay trên app.
 - **App chạy kèm & Hồ sơ riêng từng game (v0.0.7):** Gắn ứng dụng tự mở kèm (VD: *Đấu Trường Chân Lý* tự bật *MetaTFT*, tùy chọn tự đóng khi thoát game), chỉnh **ưu tiên CPU** (`Normal` / `Above Normal` / `High`) và gắn **trạng thái chơi** (*Đang cày*, *Chơi hàng ngày*, *Đã phá đảo*, *Để dành*, *Tạm dừng*).
 - **Chọn nhiều game (Multi-Select) & Thao tác hàng loạt (v0.0.7):** Giữ `Ctrl`/`Shift` + click hoặc bật nút **`Chọn nhiều`** để đưa hàng loạt game vào thư mục, đổi trạng thái hoặc ẩn game trong 1 chạm.
@@ -60,6 +65,7 @@ pip install pyinstaller
 | `Ctrl + K` / `Ctrl + F` | Focus ô tìm kiếm nhanh |
 | `Ctrl + N` | Thêm game thủ công |
 | `F5` | Mở trình quét game tự động |
+| `F11` | Bật / tắt chế độ Toàn màn hình |
 | `Ctrl + R` | Quay chọn game ngẫu nhiên |
 | `Esc` | Xóa tìm kiếm / đóng bảng chi tiết |
 

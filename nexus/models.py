@@ -33,6 +33,8 @@ class Game:
     completion_status: str = "none"  # none | playing | daily | completed | backlog | paused
     cpu_priority: str = "normal"     # normal | above_normal | high
     companion_apps: list[dict] = field(default_factory=list)  # [{"name": str, "path": str, "args": str, "auto_close": bool}]
+    save_dir: str = ""
+    screenshots_dir: str = ""
     added_at: str = field(default_factory=now_iso)
     updated_at: str = field(default_factory=now_iso)
 
@@ -78,6 +80,9 @@ class FilterState:
     platform: Optional[str] = None
     tag: Optional[str] = None
     folder_id: Optional[int] = None
+    status_filter: Optional[str] = None
+    min_rating: int = 0
+    unassigned_only: bool = False
     query: str = ""
     sort_by: str = "recent"  # recent | title_asc | title_desc | playtime | rating | added
 

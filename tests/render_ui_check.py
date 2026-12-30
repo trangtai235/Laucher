@@ -7,6 +7,7 @@ from pathlib import Path
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
 os.environ["NEXUS_NO_AUTO_FETCH"] = "1"
 os.environ["NEXUS_NO_HOTKEY"] = "1"
+os.environ["NEXUS_NO_GAMEPAD"] = "1"
 
 OUT_DIR = Path(
     os.environ.get("NEXUS_SCREENSHOT_DIR", str(Path(tempfile.gettempdir()) / "nexus_screenshots"))
@@ -29,6 +30,7 @@ from nexus.database import GameDatabase
 from nexus.models import Game, GameFolder, GameLauncherApp
 from nexus.ui.dialogs.folder_dialog import FolderEditorDialog, FolderManagerDialog
 from nexus.ui.dialogs.library_doctor_dialog import LibraryDoctorDialog
+from nexus.ui.dialogs.media_saves_dialog import GameExtrasDialog
 from nexus.ui.dialogs.settings_dialog import SettingsDialog
 from nexus.ui.dialogs.theme_dialog import ThemeCustomizerDialog
 from nexus.ui.dialogs.update_dialog import UpdateDialog
@@ -265,10 +267,57 @@ def main():
     doc_dlg.grab().save(str(OUT_DIR / "ui_v007_library_doctor.png"))
     doc_dlg.close()
 
+    # v0.0.8 Console Wallpaper + Continue Banner + Smart Filters + Saves/Screenshots + Theme Wallpaper
+    wp_path = Path(tmp_data.name) / "neon_wp.png"
+    wp_img = Image.new("RGB", (1280, 720), (18, 12, 46))
+    wp_draw = ImageDraw.Draw(wp_img)
+    wp_draw.ellipse([160, 80, 720, 620], fill=(236, 72, 153))
+    wp_draw.ellipse([540, 120, 1180, 680], fill=(6, 182, 212))
+    wp_img.save(wp_path, "PNG")
+
+    shot_dir = Path(tmp_data.name) / "shots"
+    shot_dir.mkdir(exist_ok=True)
+    for si, col in enumerate(((245, 158, 11), (56, 189, 248), (16, 185, 129))):
+        sim = Image.new("RGB", (640, 360), col)
+        ImageDraw.Draw(sim).rectangle([40, 40, 600, 320], outline=(255, 255, 255), width=6)
+        sim.save(shot_dir / f"gta_shot_{si}.png", "PNG")
+
+    save_dir = Path(tmp_data.name) / "gta_saves"
+    save_dir.mkdir(exist_ok=True)
+    (save_dir / "SGTA50000").write_bytes(b"DEMO_SAVE_DATA" * 128)
+    g1_obj = db.get_game(1)
+    g1_obj.save_dir = str(save_dir)
+    g1_obj.screenshots_dir = str(shot_dir)
+    db.update_game(g1_obj)
+    from nexus.save_backup import backup_game_save
+    backup_game_save(g1_obj)
+
+    db.set_setting("wallpaper_path", str(wp_path))
+    db.set_setting("wallpaper_dim", 76)
+    db.set_setting("wallpaper_blur", 18)
+    win._close_detail_panel()
+    win._refresh_wallpaper()
+    win._btn_smart_filter.setChecked(True)
+    win.reload_library(schedule_sync=False)
+    pump(app, 14)
+    win.grab().save(str(OUT_DIR / "ui_v008_console_banner_filters.png"))
+
+    ex_dlg = GameExtrasDialog(db, g1_obj, initial_tab=0, parent=win)
+    ex_dlg.show()
+    pump(app, 10)
+    ex_dlg.grab().save(str(OUT_DIR / "ui_v008_saves_screenshots.png"))
+    ex_dlg.close()
+
+    tw_dlg = ThemeCustomizerDialog(initial_colors=neon_cols, initial_wallpaper=str(wp_path), initial_dim=76, initial_blur=18, parent=win)
+    tw_dlg.show()
+    pump(app, 10)
+    tw_dlg.grab().save(str(OUT_DIR / "ui_v008_theme_wallpaper.png"))
+    tw_dlg.close()
+
     win._force_quit = True
     win._cleanup_resources()
     tmp_data.cleanup()
-    print("Rendered v0.0.7 screenshots to:", OUT_DIR)
+    print("Rendered v0.0.8 screenshots to:", OUT_DIR)
 
 
 if __name__ == "__main__":

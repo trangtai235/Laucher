@@ -121,6 +121,10 @@ class GameDatabase:
                 self._conn.execute("ALTER TABLE games ADD COLUMN cpu_priority TEXT DEFAULT 'normal'")
             if "companion_apps_json" not in cols:
                 self._conn.execute("ALTER TABLE games ADD COLUMN companion_apps_json TEXT DEFAULT '[]'")
+            if "save_dir" not in cols:
+                self._conn.execute("ALTER TABLE games ADD COLUMN save_dir TEXT DEFAULT ''")
+            if "screenshots_dir" not in cols:
+                self._conn.execute("ALTER TABLE games ADD COLUMN screenshots_dir TEXT DEFAULT ''")
 
     def close(self) -> None:
         try:
@@ -169,6 +173,8 @@ class GameDatabase:
             completion_status=str(row["completion_status"] or "none") if "completion_status" in keys else "none",
             cpu_priority=str(row["cpu_priority"] or "normal") if "cpu_priority" in keys else "normal",
             companion_apps=[c for c in comp_apps if isinstance(c, dict) and c.get("path")],
+            save_dir=str(row["save_dir"] or "") if "save_dir" in keys else "",
+            screenshots_dir=str(row["screenshots_dir"] or "") if "screenshots_dir" in keys else "",
             added_at=row["added_at"] or "",
             updated_at=row["updated_at"] or "",
         )
@@ -192,8 +198,9 @@ class GameDatabase:
                     rating, is_favorite, is_hidden, play_count,
                     total_playtime_seconds, last_played_at,
                     completion_status, cpu_priority, companion_apps_json,
+                    save_dir, screenshots_dir,
                     added_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     game.title.strip(),
@@ -219,6 +226,8 @@ class GameDatabase:
                     game.completion_status or "none",
                     game.cpu_priority or "normal",
                     json.dumps(game.companion_apps or [], ensure_ascii=False),
+                    game.save_dir or "",
+                    game.screenshots_dir or "",
                     game.added_at,
                     game.updated_at,
                 ),
@@ -242,6 +251,7 @@ class GameDatabase:
                     rating=?, is_favorite=?, is_hidden=?, play_count=?,
                     total_playtime_seconds=?, last_played_at=?,
                     completion_status=?, cpu_priority=?, companion_apps_json=?,
+                    save_dir=?, screenshots_dir=?,
                     updated_at=?
                 WHERE id=?
                 """,
@@ -269,6 +279,8 @@ class GameDatabase:
                     game.completion_status or "none",
                     game.cpu_priority or "normal",
                     json.dumps(game.companion_apps or [], ensure_ascii=False),
+                    game.save_dir or "",
+                    game.screenshots_dir or "",
                     game.updated_at,
                     game.id,
                 ),
@@ -495,6 +507,8 @@ class GameDatabase:
                     "completion_status": g.completion_status,
                     "cpu_priority": g.cpu_priority,
                     "companion_apps": g.companion_apps,
+                    "save_dir": g.save_dir,
+                    "screenshots_dir": g.screenshots_dir,
                     "added_at": g.added_at,
                 }
                 for g in games
@@ -583,6 +597,8 @@ class GameDatabase:
                     completion_status=str(item.get("completion_status") or "none"),
                     cpu_priority=str(item.get("cpu_priority") or "normal"),
                     companion_apps=item.get("companion_apps", []) if isinstance(item.get("companion_apps"), list) else [],
+                    save_dir=str(item.get("save_dir") or ""),
+                    screenshots_dir=str(item.get("screenshots_dir") or ""),
                     added_at=item.get("added_at", now_iso()),
                 )
                 target_game = self.add_game(game)

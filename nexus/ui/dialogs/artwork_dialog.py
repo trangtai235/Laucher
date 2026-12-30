@@ -84,12 +84,13 @@ class _DownloadWorker(QThread):
 
 
 class ArtworkDialog(QDialog):
-    def __init__(self, initial_query: str = "", parent=None):
+    def __init__(self, initial_query: str = "", parent=None, has_exe_icon: bool = False):
         super().__init__(parent)
         self.setWindowTitle("Tìm ảnh bìa online")
         self.resize(760, 560)
         self.selected_cover: str = ""
         self.selected_hero: str = ""
+        self.use_exe_icon: bool = False
         self._items: list[dict] = []
         self._thumb_labels: list[QLabel] = []
         self._search_worker: Optional[_SearchWorker] = None
@@ -131,6 +132,13 @@ class ArtworkDialog(QDialog):
         layout.addWidget(scroll, 1)
 
         btn_row = QHBoxLayout()
+        if has_exe_icon:
+            btn_reset_icon = QPushButton("Dùng lại icon .exe gốc")
+            btn_reset_icon.setObjectName("SecondaryButton")
+            btn_reset_icon.setCursor(Qt.PointingHandCursor)
+            btn_reset_icon.setToolTip("Xóa ảnh bìa tải nhầm và dùng lại icon gốc trích xuất từ file .exe")
+            btn_reset_icon.clicked.connect(self._choose_exe_icon)
+            btn_row.addWidget(btn_reset_icon)
         btn_row.addStretch()
         btn_cancel = QPushButton("Đóng")
         btn_cancel.clicked.connect(self.reject)
@@ -243,6 +251,10 @@ class ArtworkDialog(QDialog):
         self._dl_worker = _DownloadWorker(self._items[idx])
         self._dl_worker.finished_download.connect(self._on_downloaded)
         self._dl_worker.start()
+
+    def _choose_exe_icon(self) -> None:
+        self.use_exe_icon = True
+        self.accept()
 
     def _on_downloaded(self, cover: str, hero: str) -> None:
         self._btn_search.setEnabled(True)

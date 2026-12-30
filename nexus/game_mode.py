@@ -1,4 +1,5 @@
 import ctypes
+import os
 import re
 import subprocess
 from typing import Optional
@@ -74,15 +75,69 @@ def _run_powercfg(args: list[str], timeout: float = 5.0) -> tuple[bool, str]:
         return False, ""
 
 
+def parse_exe_name_list(raw: str) -> list[str]:
+    out: list[str] = []
+    seen: set[str] = set()
+    for part in re.split(r"[,;\n]+", raw or ""):
+        name = part.strip().lower()
+        if not name:
+            continue
+        if not name.endswith(".exe"):
+            name += ".exe"
+        if name not in seen:
+            seen.add(name)
+            out.append(name)
+    return out
+
+
 class GameModeController:
     def __init__(self):
         self._saved_power_guid: Optional[str] = None
+        self._throttled_pids: dict[int, int] = {}
+
+    def throttle_background_apps(self, exe_names: list[str]) -> int:
+        targets = {n.strip().lower() for n in (exe_names or []) if n.strip()}
+        if not targets:
+            return 0
+        below_cls = getattr(psutil, "BELOW_NORMAL_PRIORITY_CLASS", None)
+        if below_cls is None:
+            return 0
+        self_pid = os.getpid()
+        changed = 0
+        for proc in psutil.process_iter(["pid", "name"]):
+            try:
+                pid = int(proc.info["pid"])
+                pname = str(proc.info.get("name") or "").lower()
+                if pid == self_pid or pid in self._throttled_pids or pname not in targets:
+                    continue
+                cur_nice = int(proc.nice())
+                if cur_nice == below_cls:
+                    continue
+                self._throttled_pids[pid] = cur_nice
+                proc.nice(below_cls)
+                changed += 1
+            except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess, Exception):
+                continue
+        return changed
+
+    def restore_throttled_apps(self) -> int:
+        restored = 0
+        for pid, old_nice in list(self._throttled_pids.items()):
+            try:
+                psutil.Process(pid).nice(old_nice)
+                restored += 1
+            except Exception:
+                pass
+        self._throttled_pids.clear()
+        return restored
 
     def on_game_started(
         self,
         enable_power_boost: bool = False,
         allow_on_battery: bool = False,
         enable_ram_trim: bool = True,
+        enable_app_throttle: bool = False,
+        throttle_exe_names: Optional[list[str]] = None,
     ) -> list[str]:
         actions: list[str] = []
 
@@ -90,6 +145,11 @@ class GameModeController:
             get_pixmap_cache().trim_to(0.25)
             trim_process_memory()
             actions.append("Đã giải phóng RAM nền")
+
+        if enable_app_throttle and throttle_exe_names:
+            n_thr = self.throttle_background_apps(throttle_exe_names)
+            if n_thr > 0:
+                actions.append(f"Hạ ưu tiên {n_thr} app nền")
 
         batt_plugged: Optional[bool] = None
         try:
@@ -118,6 +178,7 @@ class GameModeController:
         return actions
 
     def on_all_games_stopped(self) -> bool:
+        self.restore_throttled_apps()
         if not self._saved_power_guid:
             return False
         prev = self._saved_power_guid

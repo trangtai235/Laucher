@@ -204,6 +204,24 @@ class GameEditorDialog(QDialog):
             self.cpu_prio_combo.setCurrentIndex(pidx)
         fl.addRow("Ưu tiên CPU", self.cpu_prio_combo)
 
+        save_row = QHBoxLayout()
+        self.save_dir_edit = QLineEdit(game.save_dir if game else "")
+        self.save_dir_edit.setPlaceholderText("Tùy chọn: tự sao lưu Save khi thoát game")
+        btn_pick_save = QPushButton("Chọn...")
+        btn_pick_save.clicked.connect(self._pick_save_dir)
+        save_row.addWidget(self.save_dir_edit, 1)
+        save_row.addWidget(btn_pick_save)
+        fl.addRow("Thư mục Save", save_row)
+
+        shot_row = QHBoxLayout()
+        self.shot_dir_edit = QLineEdit(game.screenshots_dir if game else "")
+        self.shot_dir_edit.setPlaceholderText("Tùy chọn: thư mục ảnh chụp màn hình")
+        btn_pick_shot = QPushButton("Chọn...")
+        btn_pick_shot.clicked.connect(self._pick_shot_dir)
+        shot_row.addWidget(self.shot_dir_edit, 1)
+        shot_row.addWidget(btn_pick_shot)
+        fl.addRow("Ảnh chụp", shot_row)
+
         form.addLayout(fl)
 
         # Quick preset tag chips
@@ -366,6 +384,16 @@ class GameEditorDialog(QDialog):
         if folder:
             self.install_dir_edit.setText(folder)
 
+    def _pick_save_dir(self) -> None:
+        folder = QFileDialog.getExistingDirectory(self, "Chọn thư mục Save Game")
+        if folder:
+            self.save_dir_edit.setText(folder)
+
+    def _pick_shot_dir(self) -> None:
+        folder = QFileDialog.getExistingDirectory(self, "Chọn thư mục Ảnh chụp màn hình")
+        if folder:
+            self.shot_dir_edit.setText(folder)
+
     def _pick_cover(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
             self, "Chọn ảnh bìa game", "", "Hình ảnh (*.png *.jpg *.jpeg *.webp *.bmp)"
@@ -506,6 +534,8 @@ class GameEditorDialog(QDialog):
             g.completion_status = str(self.status_combo.currentData() or "none")
             g.cpu_priority = str(self.cpu_prio_combo.currentData() or "normal")
             g.companion_apps = list(self._companion_apps)
+            g.save_dir = self.save_dir_edit.text().strip()
+            g.screenshots_dir = self.shot_dir_edit.text().strip()
             self.result_game = g
         else:
             self.result_game = Game(
@@ -526,5 +556,7 @@ class GameEditorDialog(QDialog):
                 completion_status=str(self.status_combo.currentData() or "none"),
                 cpu_priority=str(self.cpu_prio_combo.currentData() or "normal"),
                 companion_apps=list(self._companion_apps),
+                save_dir=self.save_dir_edit.text().strip(),
+                screenshots_dir=self.shot_dir_edit.text().strip(),
             )
         self.accept()

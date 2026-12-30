@@ -6,7 +6,7 @@ from typing import Optional
 
 import psutil
 from PyQt5.QtCore import QPoint, Qt, QThread, QTimer, pyqtSignal
-from PyQt5.QtGui import QCursor, QDragEnterEvent, QDropEvent, QIcon, QKeySequence
+from PyQt5.QtGui import QColor, QCursor, QDragEnterEvent, QDropEvent, QIcon, QImage, QKeySequence, QPainter, QPixmap
 from PyQt5.QtWidgets import (
     QAction,
     QApplication,
@@ -39,13 +39,16 @@ from ..config import (
     get_platform_info,
 )
 from ..database import GameDatabase
-from ..game_mode import GameModeController
+from ..discord_rpc import DiscordRPCClient
+from ..game_mode import GameModeController, parse_exe_name_list
+from ..gamepad import XInputGamepadController
 from ..hotkey import GlobalHotkeyManager
 from ..icon_extractor import extract_exe_icon, is_valid_image_file
 from ..launcher import GameLauncher
 from ..models import FilterState, Game, GameFolder, GameLauncherApp
 from ..monitor import SystemMonitor
 from ..pixmap_cache import get_pixmap_cache
+from ..save_backup import backup_game_save
 from ..updater import UpdateCheckResult, check_for_updates, relaunch_app
 from ..utils import (
     clean_game_title,
@@ -64,6 +67,7 @@ from .theme import (
     set_custom_theme_colors,
 )
 from .tray import TrayController
+from .widgets.continue_banner import ContinuePlayingBanner
 from .widgets.detail_panel import DetailPanel
 from .widgets.empty_state import EmptyStateWidget
 from .widgets.game_list_row import GameListRow
@@ -85,7 +89,7 @@ class _AutoArtWorker(QThread):
         self._games = games
 
     def run(self):
-        from ..artwork_fetcher import download_artwork, search_game_artwork
+        from ..artwork_fetcher import download_artwork, search_game_artwork, should_auto_fetch_title
 
         total = len(self._games)
         updated = 0
@@ -93,6 +97,8 @@ class _AutoArtWorker(QThread):
             if self.isInterruptionRequested():
                 break
             self.progress.emit(idx, total, g.title)
+            if not should_auto_fetch_title(g.title):
+                continue
             try:
                 results = search_game_artwork(g.title, timeout=6.0)
                 if not results:
@@ -134,6 +140,41 @@ class _UpdateCheckWorker(QThread):
             self.checked.emit(check_for_updates(APP_ROOT, IS_FROZEN, timeout=6.0))
         except Exception:
             pass
+
+
+class _SaveBackupWorker(QThread):
+    finished_msg = pyqtSignal(bool, str)
+
+    def __init__(self, game: Game, cloud_dir: Optional[Path]):
+        super().__init__()
+        self._game = game
+        self._cloud_dir = cloud_dir
+
+    def run(self):
+        ok, msg, _ = backup_game_save(self._game, cloud_sync_dir=self._cloud_dir)
+        self.finished_msg.emit(ok, msg)
+
+
+class _WallpaperHost(QWidget):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._wp_pm: Optional[QPixmap] = None
+
+    def set_wallpaper_pixmap(self, pm: Optional[QPixmap]) -> None:
+        self._wp_pm = pm
+        self.update()
+
+    def paintEvent(self, event):
+        if self._wp_pm is not None and not self._wp_pm.isNull():
+            p = QPainter(self)
+            p.setRenderHint(QPainter.SmoothPixmapTransform, True)
+            scaled = self._wp_pm.scaled(
+                self.size(), Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation
+            )
+            x = (self.width() - scaled.width()) // 2
+            y = (self.height() - scaled.height()) // 2
+            p.drawPixmap(x, y, scaled)
+        super().paintEvent(event)
 
 
 class _Toast(QLabel):
@@ -181,6 +222,7 @@ class MainWindow(QMainWindow):
         self._selected_game_id: Optional[int] = None
         self._rows_by_id: dict[int, GameListRow] = {}
         self._art_worker: Optional[_AutoArtWorker] = None
+        self._save_backup_worker: Optional[_SaveBackupWorker] = None
         self._launcher_scan_worker: Optional[_LauncherScanWorker] = None
         self._update_check_worker: Optional[_UpdateCheckWorker] = None
         self._update_result: Optional[UpdateCheckResult] = None
@@ -221,6 +263,14 @@ class MainWindow(QMainWindow):
         self.monitor = SystemMonitor(3000, self)
         self.game_mode = GameModeController()
         self.cloud_sync = CloudSyncManager()
+        self.discord_rpc = DiscordRPCClient()
+        self.discord_rpc.set_enabled(bool(self.db.get_setting("discord_rpc_enabled", True)))
+        self.gamepad = XInputGamepadController(self)
+        self.gamepad.nav_move.connect(self._on_gamepad_nav)
+        self.gamepad.confirm_pressed.connect(self._on_gamepad_confirm)
+        self.gamepad.back_pressed.connect(self._on_escape)
+        self.gamepad.favorite_pressed.connect(self._on_gamepad_fav)
+        self.gamepad.section_step.connect(self._on_gamepad_section_step)
 
         # Quick Launch Palette & Global Hotkey
         self.quick_palette = QuickLaunchPalette()
@@ -254,6 +304,9 @@ class MainWindow(QMainWindow):
 
         if os.environ.get("NEXUS_NO_HOTKEY") != "1":
             self._apply_global_hotkey(str(self.db.get_setting("global_hotkey", "alt+space")), notify=False)
+        if os.environ.get("NEXUS_NO_GAMEPAD") != "1":
+            self.gamepad.set_enabled(bool(self.db.get_setting("gamepad_enabled", True)))
+        self._refresh_wallpaper()
 
         if self.db.get_setting("auto_scan_on_startup", False):
             QTimer.singleShot(450, self._open_scanner)
@@ -288,9 +341,9 @@ class MainWindow(QMainWindow):
         self.sidebar.game_dropped_on_folder.connect(self._on_game_dropped_on_folder)
         main_row.addWidget(self.sidebar)
 
-        # Center column
-        center = QWidget()
-        center_col = QVBoxLayout(center)
+        # Center column (supports custom blurred/dimmed console wallpaper)
+        self._center_host = _WallpaperHost()
+        center_col = QVBoxLayout(self._center_host)
         center_col.setContentsMargins(0, 0, 0, 0)
         center_col.setSpacing(0)
 
@@ -316,6 +369,18 @@ class MainWindow(QMainWindow):
         self.launcher_dock.open_folder_requested.connect(self._open_launcher_folder)
         self.launcher_dock.delete_requested.connect(self._delete_launcher)
         center_col.addWidget(self.launcher_dock)
+
+        # Continue Playing Spotlight Banner (shown on "All Games" when enabled)
+        self._banner_wrap = QWidget()
+        bw_lay = QVBoxLayout(self._banner_wrap)
+        bw_lay.setContentsMargins(18, 10, 18, 0)
+        self.continue_banner = ContinuePlayingBanner()
+        self.continue_banner.launch_requested.connect(self._launch_game)
+        self.continue_banner.detail_requested.connect(self._select_game)
+        self.continue_banner.dismissed.connect(self._dismiss_continue_banner)
+        bw_lay.addWidget(self.continue_banner)
+        self._banner_wrap.hide()
+        center_col.addWidget(self._banner_wrap)
 
         # Games section header bar
         self._sub_bar_widget = QWidget()
@@ -344,6 +409,16 @@ class MainWindow(QMainWindow):
         sub_bar.addWidget(self._btn_fetch_missing)
 
         sub_bar.addStretch()
+
+        self._btn_smart_filter = QPushButton("Lọc")
+        self._btn_smart_filter.setObjectName("ChipButton")
+        self._btn_smart_filter.setCheckable(True)
+        self._btn_smart_filter.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+        self._btn_smart_filter.setStyleSheet("padding: 4px 10px; font-size: 11px;")
+        self._btn_smart_filter.setCursor(Qt.PointingHandCursor)
+        self._btn_smart_filter.setToolTip("Mở bộ lọc nhanh (chưa vào thư mục, trạng thái, đánh giá ≥ 4★)")
+        self._btn_smart_filter.toggled.connect(lambda on: self._filter_bar_widget.setVisible(on))
+        sub_bar.addWidget(self._btn_smart_filter)
 
         self._btn_multi_select = QPushButton("Chọn nhiều")
         self._btn_multi_select.setObjectName("ChipButton")
@@ -404,6 +479,34 @@ class MainWindow(QMainWindow):
         sub_bar.addWidget(vm_group)
 
         center_col.addWidget(self._sub_bar_widget)
+
+        # Smart quick filter bar (combinable filters)
+        self._filter_bar_widget = QWidget()
+        fb_lay = QHBoxLayout(self._filter_bar_widget)
+        fb_lay.setContentsMargins(20, 2, 20, 6)
+        fb_lay.setSpacing(6)
+        self._smart_chip_btns: dict[str, QPushButton] = {}
+        for fkey, flbl in (
+            ("all", "Tất cả"),
+            ("unassigned", "Chưa vào thư mục"),
+            ("unplayed", "Chưa chơi"),
+            ("playing", "Đang cày"),
+            ("daily", "Chơi hàng ngày"),
+            ("completed", "Đã phá đảo"),
+            ("top_rated", "≥ 4★"),
+        ):
+            cb = QPushButton(flbl)
+            cb.setObjectName("ChipButton")
+            cb.setCheckable(True)
+            cb.setChecked(fkey == "all")
+            cb.setStyleSheet("padding: 4px 10px; font-size: 11px;")
+            cb.setCursor(Qt.PointingHandCursor)
+            cb.clicked.connect(lambda checked=False, k=fkey: self._on_smart_filter_clicked(k))
+            fb_lay.addWidget(cb)
+            self._smart_chip_btns[fkey] = cb
+        fb_lay.addStretch()
+        self._filter_bar_widget.hide()
+        center_col.addWidget(self._filter_bar_widget)
 
         # Dedicated slim action row when viewing a custom folder
         self._folder_bar_widget = QWidget()
@@ -557,7 +660,7 @@ class MainWindow(QMainWindow):
         self._stack.addWidget(self.stats_view)
 
         center_col.addWidget(self._stack, 1)
-        main_row.addWidget(center, 1)
+        main_row.addWidget(self._center_host, 1)
 
         # Right Detail Panel
         self.detail_panel = DetailPanel()
@@ -576,6 +679,7 @@ class MainWindow(QMainWindow):
         self.detail_panel.folder_add_requested.connect(self._show_game_folder_menu)
         self.detail_panel.folder_removed.connect(self._remove_game_from_folder)
         self.detail_panel.status_changed.connect(self._set_game_status)
+        self.detail_panel.extras_requested.connect(self._open_game_extras)
         self.detail_panel.hide()
         main_row.addWidget(self.detail_panel)
 
@@ -586,14 +690,23 @@ class MainWindow(QMainWindow):
         QShortcut(QKeySequence("Ctrl+F"), self, activated=self.topbar.focus_search)
         QShortcut(QKeySequence("Ctrl+N"), self, activated=self._open_add_game)
         QShortcut(QKeySequence("F5"), self, activated=self._open_scanner)
+        QShortcut(QKeySequence("F11"), self, activated=self._toggle_fullscreen)
         QShortcut(QKeySequence("Ctrl+R"), self, activated=self._open_random_picker)
         QShortcut(QKeySequence("Escape"), self, activated=self._on_escape)
+
+    def _toggle_fullscreen(self) -> None:
+        if self.isFullScreen():
+            self.showNormal()
+        else:
+            self.showFullScreen()
 
     def _on_escape(self) -> None:
         if self.topbar.search_input.text():
             self.topbar.search_input.clear()
         elif self.detail_panel.isVisible():
             self._close_detail_panel()
+        elif self.isFullScreen():
+            self.showNormal()
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -640,7 +753,9 @@ class MainWindow(QMainWindow):
         self.launchers_view.refresh_theme()
         self.grid_view.refresh_theme()
         self.stats_view.refresh_theme()
+        self.continue_banner.refresh_theme()
         self.quick_palette.refresh_theme()
+        self._refresh_wallpaper()
         if self._selected_game_id is not None and self.detail_panel.isVisible():
             sel = self._get_game(self._selected_game_id)
             if sel:
@@ -662,6 +777,95 @@ class MainWindow(QMainWindow):
         sync_dir = str(self.db.get_setting("cloud_sync_dir", "")).strip()
         if sync_dir:
             self.cloud_sync.push_sync(self.db, Path(sync_dir))
+
+    def _refresh_wallpaper(
+        self,
+        override_path: Optional[str] = None,
+        override_dim: Optional[int] = None,
+        override_blur: Optional[int] = None,
+    ) -> None:
+        wp_raw = str(self.db.get_setting("wallpaper_path", "") if override_path is None else override_path).strip()
+        dim_pct = int(self.db.get_setting("wallpaper_dim", 72) if override_dim is None else override_dim)
+        blur_rad = int(self.db.get_setting("wallpaper_blur", 8) if override_blur is None else override_blur)
+        if not wp_raw or not Path(wp_raw).is_file():
+            self._center_host.set_wallpaper_pixmap(None)
+            self.topbar.setStyleSheet("")
+            return
+        try:
+            from PIL import Image, ImageFilter
+
+            theme = get_current_theme()
+            with Image.open(wp_raw) as im:
+                rgb = im.convert("RGB")
+                rgb.thumbnail((1600, 960), Image.Resampling.LANCZOS)
+                if blur_rad > 0:
+                    rgb = rgb.filter(ImageFilter.GaussianBlur(radius=blur_rad))
+                overlay_hex = theme["bg"]
+                r = int(overlay_hex[1:3], 16)
+                g = int(overlay_hex[3:5], 16)
+                b = int(overlay_hex[5:7], 16)
+                tint = Image.new("RGB", rgb.size, (r, g, b))
+                alpha = max(0.35, min(0.95, dim_pct / 100.0))
+                blended = Image.blend(rgb, tint, alpha)
+                raw = blended.tobytes("raw", "RGB")
+                qimg = QImage(raw, blended.width, blended.height, blended.width * 3, QImage.Format_RGB888).copy()
+                self._center_host.set_wallpaper_pixmap(QPixmap.fromImage(qimg))
+                self.topbar.setStyleSheet(f"#TopBar {{ background-color: rgba({r}, {g}, {b}, 150); }}")
+        except Exception:
+            self._center_host.set_wallpaper_pixmap(None)
+            self.topbar.setStyleSheet("")
+
+    def _dismiss_continue_banner(self) -> None:
+        self.db.set_setting("show_continue_banner", False)
+        self._banner_wrap.hide()
+
+    def _on_smart_filter_clicked(self, key: str) -> None:
+        for k, btn in self._smart_chip_btns.items():
+            btn.setChecked(k == key)
+        self._filter.unassigned_only = (key == "unassigned")
+        self._filter.min_rating = 4 if key == "top_rated" else 0
+        if key in ("unplayed", "playing", "daily", "completed"):
+            self._filter.status_filter = key
+        else:
+            self._filter.status_filter = None
+        self._apply_filter_and_render()
+
+    def _on_gamepad_nav(self, dx: int, dy: int) -> None:
+        if self._stack.currentIndex() == 0 and self.isActiveWindow():
+            self.grid_view.move_selection_by(dx, dy)
+
+    def _on_gamepad_confirm(self) -> None:
+        if self._stack.currentIndex() == 0 and self._selected_game_id is not None and self.isActiveWindow():
+            self._launch_game(self._selected_game_id)
+
+    def _on_gamepad_fav(self) -> None:
+        if self._stack.currentIndex() == 0 and self._selected_game_id is not None and self.isActiveWindow():
+            self._toggle_favorite(self._selected_game_id)
+
+    def _on_gamepad_section_step(self, step: int) -> None:
+        if not self.isActiveWindow():
+            return
+        targets: list[tuple[str, object]] = [
+            ("collection", "all"),
+            ("collection", "recent"),
+            ("collection", "favorites"),
+            ("collection", "stats"),
+        ]
+        for f in self._folders_cache:
+            if f.id is not None:
+                targets.append(("folder", f.id))
+        cur: tuple[str, object] = (
+            ("folder", self._filter.folder_id)
+            if self._filter.folder_id is not None
+            else ("collection", self._filter.collection)
+        )
+        idx = targets.index(cur) if cur in targets else 0
+        nxt_kind, nxt_val = targets[(idx + step) % len(targets)]
+        if nxt_kind == "folder":
+            self.sidebar.select_folder(int(nxt_val))
+        else:
+            self.sidebar.select_collection(str(nxt_val))
+        self._on_sidebar_filter(nxt_kind, nxt_val)
 
     # ---------- Library Repair & Auto-Fetch ----------
     def _repair_existing_library(self) -> None:
@@ -694,10 +898,12 @@ class MainWindow(QMainWindow):
     def _auto_fetch_on_startup(self) -> None:
         if self._art_worker and self._art_worker.isRunning():
             return
+        from ..artwork_fetcher import should_auto_fetch_title
+
         targets = [
             g for g in self._games_cache
             if not g.is_hidden and not is_valid_image_file(g.cover_path)
-            and g.title.strip().lower() != "spacewar"
+            and should_auto_fetch_title(g.title)
         ]
         if targets:
             self._fetch_missing_artwork()
@@ -806,7 +1012,9 @@ class MainWindow(QMainWindow):
             and self._filter.folder_id is None
         ):
             self.launcher_dock.hide()
+            self._banner_wrap.hide()
             self._sub_bar_widget.hide()
+            self._filter_bar_widget.hide()
             self._folder_bar_widget.hide()
             self.detail_panel.hide()
             self._stack.setCurrentIndex(3)
@@ -819,7 +1027,9 @@ class MainWindow(QMainWindow):
             and self._filter.folder_id is None
         ):
             self.launcher_dock.hide()
+            self._banner_wrap.hide()
             self._sub_bar_widget.hide()
+            self._filter_bar_widget.hide()
             self._folder_bar_widget.hide()
             self.detail_panel.hide()
             self._refresh_stats_view()
@@ -828,6 +1038,8 @@ class MainWindow(QMainWindow):
 
         self.launcher_dock.setVisible(show_dock)
         self._sub_bar_widget.show()
+        if hasattr(self, "_btn_smart_filter"):
+            self._filter_bar_widget.setVisible(self._btn_smart_filter.isChecked())
 
         f = self._filter
         running_ids = self.launcher.running_game_ids()
@@ -866,6 +1078,46 @@ class MainWindow(QMainWindow):
         if f.tag:
             pool = [g for g in pool if any(t.lower() == f.tag.lower() for t in g.tags)]
             heading = f"Thể loại: {f.tag}"
+
+        if f.unassigned_only:
+            assigned_ids = set().union(*self._folder_games_map.values()) if self._folder_games_map else set()
+            pool = [g for g in pool if g.id not in assigned_ids]
+
+        if f.status_filter == "unplayed":
+            pool = [g for g in pool if g.total_playtime_seconds == 0 and g.play_count == 0]
+        elif f.status_filter:
+            pool = [g for g in pool if (g.completion_status or "none") == f.status_filter]
+
+        if f.min_rating > 0:
+            pool = [g for g in pool if g.rating >= f.min_rating]
+
+        # Show Continue Playing spotlight only on clean "All Games" view
+        show_banner_pref = bool(self.db.get_setting("show_continue_banner", True))
+        is_clean_all = (
+            f.collection == "all"
+            and not f.platform
+            and not f.tag
+            and f.folder_id is None
+            and not f.unassigned_only
+            and not f.status_filter
+            and f.min_rating == 0
+            and not f.query.strip()
+        )
+        if show_banner_pref and is_clean_all:
+            visible_all = [g for g in self._games_cache if not g.is_hidden]
+            recent_games = [g for g in visible_all if g.last_played_at]
+            if recent_games:
+                recent_games.sort(key=lambda g: g.last_played_at or "", reverse=True)
+                self.continue_banner.set_game(recent_games[0], is_recent=True)
+                self._banner_wrap.show()
+            elif visible_all:
+                favs = [g for g in visible_all if g.is_favorite]
+                self.continue_banner.set_game((favs or visible_all)[0], is_recent=False)
+                self._banner_wrap.show()
+            else:
+                self._banner_wrap.hide()
+        else:
+            self._banner_wrap.hide()
 
         in_folder = active_folder is not None
         self._folder_dot_lbl.setVisible(in_folder)
@@ -1078,7 +1330,13 @@ class MainWindow(QMainWindow):
         self._filter.platform = None
         self._filter.tag = None
         self._filter.folder_id = None
+        self._filter.status_filter = None
+        self._filter.min_rating = 0
+        self._filter.unassigned_only = False
         self._filter.query = ""
+        if hasattr(self, "_smart_chip_btns"):
+            for k, btn in self._smart_chip_btns.items():
+                btn.setChecked(k == "all")
         self.sidebar.select_collection("all")
         self._apply_filter_and_render()
 
@@ -1553,11 +1811,15 @@ class MainWindow(QMainWindow):
         self.show_toast(f"Đã ẩn {cnt} trò chơi.", "info")
 
     def _on_game_started(self, game_id: int, title: str) -> None:
+        thr_list = parse_exe_name_list(str(self.db.get_setting("game_mode_throttle_list", "")))
         actions = self.game_mode.on_game_started(
             enable_power_boost=bool(self.db.get_setting("game_mode_power_boost", False)),
             allow_on_battery=bool(self.db.get_setting("game_mode_on_battery", False)),
             enable_ram_trim=bool(self.db.get_setting("game_mode_trim_ram", True)),
+            enable_app_throttle=bool(self.db.get_setting("game_mode_throttle_apps", False)),
+            throttle_exe_names=thr_list,
         )
+        self.discord_rpc.set_playing(title)
         note = f" ({', '.join(actions)})" if actions else ""
         self.show_toast(f"Đang khởi chạy {title}...{note}", "success")
         self.grid_view.set_running_state(game_id, True, 0)
@@ -1572,8 +1834,14 @@ class MainWindow(QMainWindow):
         restored = False
         if not self.launcher.running_game_ids():
             restored = self.game_mode.on_all_games_stopped()
+            self.discord_rpc.clear()
         self.reload_library()
         g = self._get_game(game_id)
+        if g and g.save_dir and duration >= 30 and self.db.get_setting("auto_backup_saves", True):
+            c_raw = str(self.db.get_setting("cloud_sync_dir", "") or "").strip()
+            c_dir = Path(c_raw) if (c_raw and self.db.get_setting("cloud_sync_enabled", False)) else None
+            self._save_backup_worker = _SaveBackupWorker(g, c_dir)
+            self._save_backup_worker.start()
         if g and duration >= 60:
             extra = " • Đã khôi phục Power Plan" if restored else ""
             self.show_toast(f"Đã lưu phiên chơi {g.title} ({duration // 60} phút){extra}", "info")
@@ -1774,8 +2042,21 @@ class MainWindow(QMainWindow):
         g = self._get_game(game_id)
         if not g:
             return
-        dlg = ArtworkDialog(g.title, self)
+        can_reset_icon = (g.launch_type or "exe").lower() == "exe" and bool(g.executable_path)
+        dlg = ArtworkDialog(g.title, self, has_exe_icon=can_reset_icon)
         if dlg.exec_():
+            if dlg.use_exe_icon:
+                if g.cover_path:
+                    get_pixmap_cache().invalidate(g.cover_path)
+                g.cover_path = ""
+                new_icon = extract_exe_icon(g.executable_path, ICONS_DIR)
+                if new_icon:
+                    g.icon_path = new_icon
+                    get_pixmap_cache().invalidate(new_icon)
+                self.db.update_game(g)
+                self.reload_library()
+                self.show_toast(f"Đã đặt lại icon .exe gốc cho '{g.title}'", "info")
+                return
             if dlg.selected_cover:
                 g.cover_path = dlg.selected_cover
                 get_pixmap_cache().invalidate(dlg.selected_cover)
@@ -1785,6 +2066,16 @@ class MainWindow(QMainWindow):
             self.db.update_game(g)
             self.reload_library()
             self.show_toast(f"Đã cập nhật ảnh bìa cho '{g.title}'", "success")
+
+    def _open_game_extras(self, game_id: int) -> None:
+        from .dialogs.media_saves_dialog import GameExtrasDialog
+
+        g = self._get_game(game_id)
+        if not g:
+            return
+        dlg = GameExtrasDialog(self.db, g, parent=self)
+        dlg.game_paths_changed.connect(lambda *_: self.reload_library(schedule_sync=False))
+        dlg.exec_()
 
     def _open_scanner(self, initial_folder: Optional[str] = None) -> None:
         from .dialogs.scanner_dialog import ScannerDialog
@@ -1823,6 +2114,9 @@ class MainWindow(QMainWindow):
         dlg.open_palette_requested.connect(self._open_quick_palette)
         dlg.open_doctor_requested.connect(self._open_library_doctor)
         dlg.exec_()
+        self.discord_rpc.set_enabled(bool(self.db.get_setting("discord_rpc_enabled", True)))
+        if os.environ.get("NEXUS_NO_GAMEPAD") != "1":
+            self.gamepad.set_enabled(bool(self.db.get_setting("gamepad_enabled", True)))
         self._apply_filter_and_render()
 
     def _open_theme_customizer(self) -> None:
@@ -1830,23 +2124,39 @@ class MainWindow(QMainWindow):
 
         old_theme = self._theme_name
         old_colors = dict(self.db.get_setting("custom_theme_colors", {}) or {})
-        dlg = ThemeCustomizerDialog(initial_colors=old_colors, parent=self)
+        old_wp = str(self.db.get_setting("wallpaper_path", "") or "")
+        old_dim = int(self.db.get_setting("wallpaper_dim", 72))
+        old_blur = int(self.db.get_setting("wallpaper_blur", 8))
+        dlg = ThemeCustomizerDialog(
+            initial_colors=old_colors,
+            initial_wallpaper=old_wp,
+            initial_dim=old_dim,
+            initial_blur=old_blur,
+            parent=self,
+        )
 
         def _preview(cols: dict) -> None:
             set_custom_theme_colors(cols)
             self.apply_theme(CUSTOM_THEME_KEY)
 
         dlg.preview_changed.connect(_preview)
+        dlg.wallpaper_preview_changed.connect(
+            lambda p, d, b: self._refresh_wallpaper(override_path=p, override_dim=d, override_blur=b)
+        )
         if dlg.exec_():
             self.db.set_setting("custom_theme_colors", dlg.result_colors)
+            self.db.set_setting("wallpaper_path", dlg.result_wallpaper_path)
+            self.db.set_setting("wallpaper_dim", dlg.result_wallpaper_dim)
+            self.db.set_setting("wallpaper_blur", dlg.result_wallpaper_blur)
             set_custom_theme_colors(dlg.result_colors)
             self.topbar.refresh_custom_swatch()
             self.apply_theme(CUSTOM_THEME_KEY)
-            self.show_toast("Đã lưu & áp dụng bộ màu tùy chỉnh!", "success")
+            self.show_toast("Đã lưu & áp dụng bộ màu và ảnh nền tùy chỉnh!", "success")
         else:
             set_custom_theme_colors(old_colors)
             self.topbar.refresh_custom_swatch()
             self.apply_theme(old_theme)
+            self._refresh_wallpaper(override_path=old_wp, override_dim=old_dim, override_blur=old_blur)
 
     def _open_library_doctor(self) -> None:
         from .dialogs.library_doctor_dialog import LibraryDoctorDialog
@@ -2040,6 +2350,10 @@ class MainWindow(QMainWindow):
         if self._update_check_worker and self._update_check_worker.isRunning():
             self._update_check_worker.requestInterruption()
             self._update_check_worker.wait(500)
+        if self._save_backup_worker and self._save_backup_worker.isRunning():
+            self._save_backup_worker.wait(1000)
+        self.gamepad.stop()
+        self.discord_rpc.close()
         self._flush_cloud_sync()
         self.game_mode.on_all_games_stopped()
         self.hotkey_mgr.cleanup()

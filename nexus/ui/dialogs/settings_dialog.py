@@ -169,6 +169,14 @@ class SettingsDialog(QDialog):
         self.chk_auto_update.setChecked(bool(self.db.get_setting("auto_check_updates", True)))
         bl.addWidget(self.chk_auto_update)
 
+        self.chk_continue_banner = QCheckBox("Hiển thị banner 'Tiếp tục chơi' ở đầu trang Tất cả game")
+        self.chk_continue_banner.setChecked(bool(self.db.get_setting("show_continue_banner", True)))
+        bl.addWidget(self.chk_continue_banner)
+
+        self.chk_discord_rpc = QCheckBox("Hiển thị game đang chơi trên Discord Rich Presence")
+        self.chk_discord_rpc.setChecked(bool(self.db.get_setting("discord_rpc_enabled", True)))
+        bl.addWidget(self.chk_discord_rpc)
+
         theme_row = QHBoxLayout()
         tlbl = QLabel("Tông màu giao diện:")
         self.theme_combo = QComboBox()
@@ -281,6 +289,18 @@ class SettingsDialog(QDialog):
         self.chk_ram_warn = QCheckBox("Cảnh báo trước khi chơi nếu RAM đang sử dụng cao (> 85%)")
         self.chk_ram_warn.setChecked(bool(self.db.get_setting("ram_warning_enabled", True)))
         grl.addWidget(self.chk_ram_warn)
+
+        self.chk_gm_throttle = QCheckBox("Tự hạ ưu tiên CPU các app nền nặng khi chơi (không tắt tab)")
+        self.chk_gm_throttle.setChecked(bool(self.db.get_setting("game_mode_throttle_apps", False)))
+        grl.addWidget(self.chk_gm_throttle)
+
+        self.throttle_list_edit = QLineEdit(str(self.db.get_setting("game_mode_throttle_list", "chrome.exe, msedge.exe, firefox.exe, wallpaper32.exe, wallpaper64.exe")))
+        self.throttle_list_edit.setPlaceholderText("VD: chrome.exe, msedge.exe, wallpaper64.exe")
+        grl.addWidget(self.throttle_list_edit)
+
+        self.chk_gamepad = QCheckBox("Hỗ trợ điều khiển bằng Tay cầm Xbox / XInput (A/B/Y/LB/RB/D-Pad)")
+        self.chk_gamepad.setChecked(bool(self.db.get_setting("gamepad_enabled", True)))
+        grl.addWidget(self.chk_gamepad)
         lay.addWidget(guard_card)
 
         cache_card, cl = self._card("BỘ NHỚ ĐỆM ẢNH (LRU THUMBNAIL CACHE)")
@@ -342,6 +362,10 @@ class SettingsDialog(QDialog):
         self.chk_cloud_auto = QCheckBox("Tự động đồng bộ khi thư viện thay đổi hoặc khi thoát app")
         self.chk_cloud_auto.setChecked(bool(self.db.get_setting("cloud_sync_enabled", False)))
         csl.addWidget(self.chk_cloud_auto)
+
+        self.chk_auto_save_backup = QCheckBox("Tự động sao lưu Save Game (giữ 5 bản ZIP) sau mỗi phiên chơi")
+        self.chk_auto_save_backup.setChecked(bool(self.db.get_setting("auto_backup_saves", True)))
+        csl.addWidget(self.chk_auto_save_backup)
 
         act_row = QHBoxLayout()
         self._cloud_status_lbl = QLabel()
@@ -526,6 +550,8 @@ class SettingsDialog(QDialog):
         self.db.set_setting("auto_scan_on_startup", self.chk_auto_scan.isChecked())
         self.db.set_setting("show_launcher_dock", self.chk_launcher_dock.isChecked())
         self.db.set_setting("auto_check_updates", self.chk_auto_update.isChecked())
+        self.db.set_setting("show_continue_banner", self.chk_continue_banner.isChecked())
+        self.db.set_setting("discord_rpc_enabled", self.chk_discord_rpc.isChecked())
 
         chosen_theme = str(self.theme_combo.currentData())
         self.db.set_setting("theme_name", chosen_theme)
@@ -542,9 +568,13 @@ class SettingsDialog(QDialog):
         self.db.set_setting("game_mode_on_battery", self.chk_gm_batt.isChecked())
         self.db.set_setting("battery_warning_enabled", self.chk_batt_warn.isChecked())
         self.db.set_setting("ram_warning_enabled", self.chk_ram_warn.isChecked())
+        self.db.set_setting("game_mode_throttle_apps", self.chk_gm_throttle.isChecked())
+        self.db.set_setting("game_mode_throttle_list", self.throttle_list_edit.text().strip())
+        self.db.set_setting("gamepad_enabled", self.chk_gamepad.isChecked())
 
         self.db.set_setting("cloud_sync_dir", self.cloud_dir_edit.text().strip())
         self.db.set_setting("cloud_sync_enabled", self.chk_cloud_auto.isChecked())
+        self.db.set_setting("auto_backup_saves", self.chk_auto_save_backup.isChecked())
 
         want_startup = self.chk_startup.isChecked()
         if want_startup != is_windows_startup_enabled():
