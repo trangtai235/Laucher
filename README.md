@@ -1,4 +1,4 @@
-# Nexus Game Launcher (v0.0.9)
+# Nexus Game Launcher (v0.1.0)
 
 Trình quản lý & khởi chạy trò chơi tập trung cho laptop Windows — **siêu gọn nhẹ, cuộn mượt 500+ game**, 5 tông màu gaming đổi tức thì, tìm nhanh toàn cục kiểu Spotlight (`Alt+Space`), Game Mode tối ưu laptop, đồng bộ đám mây OneDrive/Google Drive, tự động quét game & launcher khác, và **tự động cập nhật theo GitHub Releases**.
 
@@ -37,6 +37,14 @@ pip install pyinstaller
 *(Nếu máy có cài Inno Setup 6, script sẽ xuất thêm `NexusGameLauncher-Setup-vX.Y.Z.exe` cùng Portable `.zip` và `SHA256SUMS.txt` tại `dist\release\`.)*
 
 ## Tính năng nổi bật
+- **Chuyên nghiệp hóa giao diện & Tiện ích gaming mới (v0.1.0):**
+  - **Sửa triệt để lỗi hiển thị UI:** Hết cắt chữ trên hộp thoại Cập nhật (`Mở GitHub` / `Lịch sử phiên bản` chuyển lên thanh phụ phía trên nút hành động); sửa cắt dấu tiếng Việt ở ô nhập & nút (`Chọn...`, `Google`); thêm dấu tích `✓` sắc nét cho `QCheckBox`/checklist, mũi tên `▾` cho `QComboBox`, và thanh trượt **`QSlider` gaming** bo tròn (tất cả vẽ bằng Pillow PNG siêu nhẹ, không cần `QtSvg`).
+  - **Tối ưu cho laptop màn hình nhỏ (`1366×768`):** Tự co vừa vùng màn hình làm việc, **tự lưu kích thước / phóng to cửa sổ**, **thu gọn Sidebar (`Ctrl+B` hoặc nút `☰`)**, cuộn ngang `LauncherDock` bằng con lăn chuột không bị cắt mép, ô tìm kiếm thoáng hơn, và bảng `DetailPanel` gọn gàng hiện đủ nút thao tác không cần cuộn.
+  - **Ghim game "tủ" lên đầu (`PIN`):** Ghim các game hay chơi nhất luôn đứng đầu danh sách bất kể đang sắp xếp theo tiêu chí nào; hỗ trợ sắp xếp theo **Dung lượng lớn nhất**.
+  - **Kéo thả ảnh bìa trực tiếp vào `DetailPanel`:** Thả thẳng file `.jpg`/`.png`/`.webp` vào bảng chi tiết để đổi ảnh bìa trong 1 giây.
+  - **Ổ đĩa & Dung lượng game (trong Library Doctor):** Thanh dung lượng trống các ổ `C:\`, `D:\`…, đo dung lượng cài đặt từng game chạy nền (lưu cache DB), mở nhanh thư mục và nút gỡ ứng dụng Windows.
+  - **Nhắc nghỉ ngơi theo phiên chơi:** Tùy chọn nhắc nhẹ ở khay hệ thống sau mỗi 45 / 60 / 90 / 120 phút chơi liên tục.
+  - **Bảng phím tắt nhanh (`F1`), đếm bộ lọc đang bật (`Lọc (N)` + `Xóa lọc ×`) & tự nhớ mục/thư mục đang xem cuối cùng.**
 - **Siêu nhẹ & Tối ưu RAM cho máy yếu (v0.0.9):**
   - **Chế độ Máy yếu (Siêu nhẹ — `Ultra-Lite`):** Bật 1 chạm ngay trên thanh bên (nút **`Siêu nhẹ`**) hoặc trong *Cài đặt → Hiệu năng*. Giới hạn cache ảnh **10 MB / 64 ảnh**, 1 luồng giải mã ảnh, cuộn nhanh không lọc nặng, tắt ảnh nền mờ/banner/tự tải ảnh lúc mở, giảm tần suất polling GPU/CPU/Gamepad.
   - **Ngủ đông RAM tự động khi thu nhỏ xuống khay hệ thống:** Tự xả cache ảnh, ảnh nền, banner, bảng chi tiết, tối ưu bộ nhớ SQLite (`PRAGMA shrink_memory`) và trả RAM working-set về Windows — máy chạy game chỉ còn khoảng **~15–25 MB RAM** và **~0% CPU nền**.
@@ -69,8 +77,10 @@ pip install pyinstaller
 | Phím tắt | Chức năng |
 | --- | --- |
 | `Ctrl + K` / `Ctrl + F` | Focus ô tìm kiếm nhanh |
+| `Ctrl + B` | Thu gọn / mở rộng thanh bên (Sidebar) |
 | `Ctrl + N` | Thêm game thủ công |
 | `F5` | Mở trình quét game tự động |
+| `F1` | Mở bảng phím tắt & hướng dẫn nhanh |
 | `F11` | Bật / tắt chế độ Toàn màn hình |
 | `Ctrl + R` | Quay chọn game ngẫu nhiên |
 | `Esc` | Xóa tìm kiếm / đóng bảng chi tiết |

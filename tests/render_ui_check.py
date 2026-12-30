@@ -332,10 +332,37 @@ def main():
     sd_v009.grab().save(str(OUT_DIR / "ui_v009_settings_perf.png"))
     sd_v009.close()
 
+    # v0.1.0 Shortcuts Dialog, Library Doctor Storage Tab, Pinned Compact 1366x768 View
+    from nexus.ui.dialogs.shortcuts_dialog import ShortcutsDialog
+
+    win._on_low_ram_toggled(False)
+    g1_pin = db.get_game(1)
+    g1_pin.is_pinned = True
+    g1_pin.install_size_bytes = 94 * 1024 ** 3
+    db.update_game(g1_pin)
+    win.reload_library(schedule_sync=False)
+    win.resize(1320, 720)
+    win._select_game(1)
+    get_pixmap_cache().get_sync(bright_gta, 184, 276)
+    pump(app, 14)
+    win.grab().save(str(OUT_DIR / "ui_v010_compact_pinned.png"))
+
+    sh_dlg = ShortcutsDialog(parent=win)
+    sh_dlg.show()
+    pump(app, 10)
+    sh_dlg.grab().save(str(OUT_DIR / "ui_v010_shortcuts.png"))
+    sh_dlg.close()
+
+    doc_st = LibraryDoctorDialog(db, initial_tab=1, parent=win)
+    doc_st.show()
+    pump(app, 10)
+    doc_st.grab().save(str(OUT_DIR / "ui_v010_doctor_storage.png"))
+    doc_st.close()
+
     win._force_quit = True
     win._cleanup_resources()
     tmp_data.cleanup()
-    print("Rendered v0.0.9 screenshots to:", OUT_DIR)
+    print("Rendered v0.1.0 screenshots to:", OUT_DIR)
 
 
 if __name__ == "__main__":

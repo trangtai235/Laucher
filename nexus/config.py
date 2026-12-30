@@ -193,6 +193,13 @@ DEFAULT_SETTINGS = {
     "trim_ram_on_tray": True,
     "pause_hardware_monitor": False,
     "auto_fetch_art_on_startup": True,
+    "window_width": 0,
+    "window_height": 0,
+    "window_maximized": False,
+    "sidebar_collapsed": False,
+    "last_section_kind": "collection",
+    "last_section_value": "all",
+    "play_reminder_minutes": 0,
 }
 
 CARD_SIZES = {

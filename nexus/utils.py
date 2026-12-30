@@ -363,3 +363,122 @@ def open_folder_in_explorer(path_str: str) -> bool:
         except Exception:
             return False
     return False
+
+
+_GENERIC_DISK_ROOTS = {
+    "windows",
+    "system32",
+    "program files",
+    "program files (x86)",
+    "programdata",
+    "users",
+    "desktop",
+    "downloads",
+    "documents",
+    "steamapps",
+    "common",
+    "epic games",
+}
+
+
+def format_disk_size(num_bytes: int) -> str:
+    n = int(num_bytes or 0)
+    if n <= 0:
+        return ""
+    if n < 1024 * 1024:
+        return f"{n / 1024:.1f} KB"
+    mb = n / (1024 * 1024)
+    if mb < 1024:
+        return f"{mb:.0f} MB"
+    return f"{mb / 1024:.1f} GB"
+
+
+def _is_safe_game_dir(path_str: str) -> bool:
+    if not path_str:
+        return False
+    try:
+        p = Path(path_str).resolve()
+        if not p.is_dir():
+            return False
+        parts = [pt.lower() for pt in p.parts if pt not in ("\\", "/")]
+        if len(parts) <= 1:
+            return False
+        if p.name.lower() in _GENERIC_DISK_ROOTS:
+            return False
+        home = Path.home().resolve()
+        if p in (home, home / "Desktop", home / "Downloads", home / "Documents"):
+            return False
+        return True
+    except Exception:
+        return False
+
+
+def compute_dir_size_bytes(path_str: str, cancel_check=None, max_files: int = 80000) -> int:
+    """Safely measure a game install folder size using iterative os.scandir()."""
+    if not _is_safe_game_dir(path_str):
+        return 0
+    total = 0
+    seen_files = 0
+    stack = [str(Path(path_str).resolve())]
+    while stack:
+        if cancel_check is not None and cancel_check():
+            return 0
+        cur = stack.pop()
+        try:
+            with os.scandir(cur) as it:
+                for entry in it:
+                    if cancel_check is not None and cancel_check():
+                        return 0
+                    try:
+                        if entry.is_symlink():
+                            continue
+                        if entry.is_dir(follow_symlinks=False):
+                            stack.append(entry.path)
+                        elif entry.is_file(follow_symlinks=False):
+                            total += entry.stat(follow_symlinks=False).st_size
+                            seen_files += 1
+                            if seen_files >= max_files:
+                                return total
+                    except OSError:
+                        continue
+        except OSError:
+            continue
+    return total
+
+
+def get_fixed_drives_usage() -> list[dict]:
+    """Return sorted disk space usage for mounted fixed drives (zero subprocesses)."""
+    import psutil
+
+    drives: list[dict] = []
+    seen: set[str] = set()
+    try:
+        parts = psutil.disk_partitions(all=False)
+    except Exception:
+        parts = []
+    for part in parts:
+        opts = (part.opts or "").lower()
+        if "cdrom" in opts or not part.fstype:
+            continue
+        mp = str(part.mountpoint)
+        key = mp.upper()
+        if key in seen:
+            continue
+        seen.add(key)
+        try:
+            u = psutil.disk_usage(mp)
+            if u.total <= 0:
+                continue
+            drives.append(
+                {
+                    "drive": mp.rstrip("\\/") + "\\",
+                    "used_gb": round(u.used / (1024 ** 3), 1),
+                    "total_gb": round(u.total / (1024 ** 3), 1),
+                    "free_gb": round(u.free / (1024 ** 3), 1),
+                    "percent": float(u.percent),
+                }
+            )
+        except Exception:
+            continue
+    drives.sort(key=lambda d: d["drive"])
+    return drives

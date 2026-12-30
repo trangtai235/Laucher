@@ -43,7 +43,7 @@ from ..discord_rpc import DiscordRPCClient
 from ..game_mode import GameModeController, get_process_memory_mb, parse_exe_name_list, trim_process_memory
 from ..gamepad import XInputGamepadController
 from ..hotkey import GlobalHotkeyManager
-from ..icon_extractor import extract_exe_icon, has_image_file
+from ..icon_extractor import cache_image_copy, extract_exe_icon, has_image_file
 from ..launcher import GameLauncher
 from ..models import FilterState, Game, GameFolder, GameLauncherApp
 from ..monitor import SystemMonitor
@@ -231,6 +231,8 @@ class MainWindow(QMainWindow):
         self._stats_view = None
         self._memory_hibernated = False
         self._low_ram_mode = bool(self.db.get_setting("low_ram_mode", False))
+        self._reminded_milestones: dict[int, int] = {}
+        self._start_maximized = bool(self.db.get_setting("window_maximized", False))
         self._art_worker: Optional[_AutoArtWorker] = None
         self._save_backup_worker: Optional[_SaveBackupWorker] = None
         self._launcher_scan_worker: Optional[_LauncherScanWorker] = None
@@ -259,8 +261,8 @@ class MainWindow(QMainWindow):
         self.setWindowTitle(APP_NAME)
         if not self._app_icon.isNull():
             self.setWindowIcon(self._app_icon)
-        self.resize(1360, 820)
-        self.setMinimumSize(980, 640)
+        self.setMinimumSize(860, 560)
+        self._restore_window_geometry()
         self.setAcceptDrops(True)
 
         # Core services
@@ -306,6 +308,7 @@ class MainWindow(QMainWindow):
 
         self._repair_existing_library()
         self.reload_library(schedule_sync=False)
+        self._restore_last_section()
         self.sidebar.update_app_ram(get_process_memory_mb())
 
         if os.environ.get("NEXUS_NO_HOTKEY") != "1":
@@ -344,6 +347,10 @@ class MainWindow(QMainWindow):
         self.sidebar.game_dropped_on_folder.connect(self._on_game_dropped_on_folder)
         self.sidebar.low_ram_toggled.connect(self._on_low_ram_toggled)
         self.sidebar.trim_ram_clicked.connect(self._manual_trim_ram)
+        self.sidebar.shortcuts_clicked.connect(self._open_shortcuts)
+        self._sidebar_collapsed = bool(self.db.get_setting("sidebar_collapsed", False))
+        if self._sidebar_collapsed:
+            self.sidebar.hide()
         main_row.addWidget(self.sidebar)
 
         # Center column (supports custom blurred/dimmed console wallpaper)
@@ -361,6 +368,7 @@ class MainWindow(QMainWindow):
         self.topbar.scan_clicked.connect(self._open_scanner)
         self.topbar.add_clicked.connect(self._open_add_game)
         self.topbar.update_clicked.connect(lambda: self._open_update_dialog(force_check=False))
+        self.topbar.sidebar_toggle_clicked.connect(self._toggle_sidebar)
         center_col.addWidget(self.topbar)
 
         # Quick Launchers Dock
@@ -424,6 +432,16 @@ class MainWindow(QMainWindow):
         self._btn_smart_filter.setToolTip("Mở bộ lọc nhanh (chưa vào thư mục, trạng thái, đánh giá ≥ 4★)")
         self._btn_smart_filter.toggled.connect(lambda on: self._filter_bar_widget.setVisible(on))
         sub_bar.addWidget(self._btn_smart_filter)
+
+        self._btn_clear_smart_filter = QPushButton("Xóa lọc ×")
+        self._btn_clear_smart_filter.setObjectName("GhostButton")
+        self._btn_clear_smart_filter.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+        self._btn_clear_smart_filter.setStyleSheet("padding: 4px 8px; font-size: 11px; color: #F59E0B;")
+        self._btn_clear_smart_filter.setCursor(Qt.PointingHandCursor)
+        self._btn_clear_smart_filter.setToolTip("Xóa nhanh toàn bộ bộ lọc đang bật")
+        self._btn_clear_smart_filter.clicked.connect(self._clear_smart_filters)
+        self._btn_clear_smart_filter.hide()
+        sub_bar.addWidget(self._btn_clear_smart_filter)
 
         self._btn_multi_select = QPushButton("Chọn nhiều")
         self._btn_multi_select.setObjectName("ChipButton")
@@ -675,6 +693,8 @@ class MainWindow(QMainWindow):
         self.detail_panel.folder_removed.connect(self._remove_game_from_folder)
         self.detail_panel.status_changed.connect(self._set_game_status)
         self.detail_panel.extras_requested.connect(self._open_game_extras)
+        self.detail_panel.pin_toggled.connect(self._toggle_pin_game)
+        self.detail_panel.artwork_file_dropped.connect(self._on_detail_artwork_dropped)
         self.detail_panel.hide()
         main_row.addWidget(self.detail_panel)
 
@@ -683,11 +703,75 @@ class MainWindow(QMainWindow):
     def _bind_shortcuts(self) -> None:
         QShortcut(QKeySequence("Ctrl+K"), self, activated=self.topbar.focus_search)
         QShortcut(QKeySequence("Ctrl+F"), self, activated=self.topbar.focus_search)
+        QShortcut(QKeySequence("Ctrl+B"), self, activated=self._toggle_sidebar)
         QShortcut(QKeySequence("Ctrl+N"), self, activated=self._open_add_game)
+        QShortcut(QKeySequence("F1"), self, activated=self._open_shortcuts)
         QShortcut(QKeySequence("F5"), self, activated=self._open_scanner)
         QShortcut(QKeySequence("F11"), self, activated=self._toggle_fullscreen)
         QShortcut(QKeySequence("Ctrl+R"), self, activated=self._open_random_picker)
         QShortcut(QKeySequence("Escape"), self, activated=self._on_escape)
+
+    def _restore_window_geometry(self) -> None:
+        screen = QApplication.primaryScreen()
+        geo = screen.availableGeometry() if screen is not None else None
+        avail_w = geo.width() if geo is not None else 1366
+        avail_h = geo.height() if geo is not None else 728
+        saved_w = int(self.db.get_setting("window_width", 0) or 0)
+        saved_h = int(self.db.get_setting("window_height", 0) or 0)
+        if saved_w >= 860 and saved_h >= 560:
+            w = min(saved_w, max(860, avail_w - 20))
+            h = min(saved_h, max(560, avail_h - 20))
+        else:
+            w = min(1320, max(960, avail_w - 48))
+            h = min(780, max(600, avail_h - 48))
+        self.resize(w, h)
+        if self._start_maximized:
+            self.setWindowState(self.windowState() | Qt.WindowMaximized)
+
+    def _save_window_state(self) -> None:
+        try:
+            is_max = bool(self.isMaximized())
+            self.db.set_setting("window_maximized", is_max)
+            if not is_max and not self.isFullScreen():
+                self.db.set_setting("window_width", int(self.width()))
+                self.db.set_setting("window_height", int(self.height()))
+        except Exception:
+            pass
+
+    def _toggle_sidebar(self) -> None:
+        self._sidebar_collapsed = not self._sidebar_collapsed
+        self.sidebar.setVisible(not self._sidebar_collapsed)
+        self.db.set_setting("sidebar_collapsed", self._sidebar_collapsed)
+
+    def _open_shortcuts(self) -> None:
+        from .dialogs.shortcuts_dialog import ShortcutsDialog
+
+        ShortcutsDialog(parent=self).exec_()
+
+    def _restore_last_section(self) -> None:
+        kind = str(self.db.get_setting("last_section_kind", "collection") or "collection")
+        val = self.db.get_setting("last_section_value", "all")
+        if kind == "folder":
+            try:
+                fid = int(val)
+                if self._get_folder(fid) is not None:
+                    self._filter.collection = "all"
+                    self._filter.folder_id = fid
+                    self.sidebar.select_folder(fid)
+                    self._apply_filter_and_render()
+                    return
+            except Exception:
+                pass
+        elif kind == "platform" and val and any(g.platform == str(val) for g in self._games_cache):
+            self._filter.collection = "all"
+            self._filter.platform = str(val)
+            self._apply_filter_and_render()
+            return
+        elif kind == "collection" and str(val) in ("all", "recent", "favorites", "hidden", "launchers", "stats"):
+            if str(val) != "all":
+                self._filter.collection = str(val)
+                self.sidebar.select_collection(str(val))
+                self._apply_filter_and_render()
 
     def _toggle_fullscreen(self) -> None:
         if self.isFullScreen():
@@ -971,6 +1055,20 @@ class MainWindow(QMainWindow):
         self.db.set_setting("show_continue_banner", False)
         self._banner_wrap.hide()
 
+    def _sync_smart_filter_badge(self) -> None:
+        cnt = (
+            int(bool(self._filter.unassigned_only))
+            + int(bool(self._filter.status_filter))
+            + int(self._filter.min_rating > 0)
+        )
+        if hasattr(self, "_btn_smart_filter"):
+            self._btn_smart_filter.setText(f"Lọc ({cnt})" if cnt > 0 else "Lọc")
+        if hasattr(self, "_btn_clear_smart_filter"):
+            self._btn_clear_smart_filter.setVisible(cnt > 0)
+
+    def _clear_smart_filters(self) -> None:
+        self._on_smart_filter_clicked("all")
+
     def _on_smart_filter_clicked(self, key: str) -> None:
         for k, btn in self._smart_chip_btns.items():
             btn.setChecked(k == key)
@@ -980,6 +1078,7 @@ class MainWindow(QMainWindow):
             self._filter.status_filter = key
         else:
             self._filter.status_filter = None
+        self._sync_smart_filter_badge()
         self._apply_filter_and_render()
 
     def _on_gamepad_nav(self, dx: int, dy: int) -> None:
@@ -1317,8 +1416,13 @@ class MainWindow(QMainWindow):
             pool.sort(key=lambda g: (g.total_playtime_seconds, g.play_count), reverse=True)
         elif f.sort_by == "rating":
             pool.sort(key=lambda g: (g.rating, g.total_playtime_seconds), reverse=True)
+        elif f.sort_by == "size_desc":
+            pool.sort(key=lambda g: (int(g.install_size_bytes or 0), g.total_playtime_seconds), reverse=True)
         elif f.sort_by == "added":
             pool.sort(key=lambda g: g.added_at or "", reverse=True)
+
+        # Stable pin-to-top pass (preserves active sort order within pinned & unpinned groups)
+        pool.sort(key=lambda g: 0 if g.is_pinned else 1)
 
         self._filtered_games = pool
         self._heading_lbl.setText(heading)
@@ -1420,6 +1524,9 @@ class MainWindow(QMainWindow):
         elif kind == "tag":
             self._filter.collection = "all"
             self._filter.tag = str(value)
+        if not (kind == "collection" and str(value) == "running"):
+            self.db.set_setting("last_section_kind", kind)
+            self.db.set_setting("last_section_value", value)
         self._apply_filter_and_render()
 
     def _open_launchers_hub(self) -> None:
@@ -1479,6 +1586,7 @@ class MainWindow(QMainWindow):
         if hasattr(self, "_smart_chip_btns"):
             for k, btn in self._smart_chip_btns.items():
                 btn.setChecked(k == "all")
+        self._sync_smart_filter_badge()
         self.sidebar.select_collection("all")
         self._apply_filter_and_render()
 
@@ -1967,6 +2075,7 @@ class MainWindow(QMainWindow):
         self.reload_library(schedule_sync=False)
 
     def _on_game_stopped(self, game_id: int, duration: int) -> None:
+        self._reminded_milestones.pop(game_id, None)
         self.grid_view.set_running_state(game_id, False, 0)
         self.list_view.set_running_state(game_id, False, 0)
         restored = False
@@ -1984,11 +2093,30 @@ class MainWindow(QMainWindow):
             extra = " • Đã khôi phục Power Plan" if restored else ""
             self.show_toast(f"Đã lưu phiên chơi {g.title} ({duration // 60} phút){extra}", "info")
 
+    def _check_play_reminder(self, game_id: int, elapsed: int) -> Optional[str]:
+        interval_min = int(self.db.get_setting("play_reminder_minutes", 0) or 0)
+        if interval_min <= 0 or elapsed <= 0:
+            return None
+        interval_sec = interval_min * 60
+        milestone = elapsed // interval_sec
+        if milestone <= 0 or milestone <= self._reminded_milestones.get(game_id, 0):
+            return None
+        self._reminded_milestones[game_id] = milestone
+        total_min = milestone * interval_min
+        g = self._get_game(game_id)
+        name = g.title if g else "game"
+        msg = f"Bạn đã chơi {name} liên tục {total_min} phút — nhớ nghỉ mắt và uống nước nhé!"
+        self.tray.notify("Nhắc nghỉ ngơi — Nexus", msg)
+        if self.isVisible():
+            self.show_toast(msg, "info", 4500)
+        return msg
+
     def _on_playtime_tick(self, game_id: int, elapsed: int) -> None:
         self.grid_view.set_running_state(game_id, True, elapsed)
         self.list_view.set_running_state(game_id, True, elapsed)
         if self._selected_game_id == game_id:
             self.detail_panel.set_running_state(True, elapsed)
+        self._check_play_reminder(game_id, elapsed)
 
     def _on_launch_failed(self, game_id: int, msg: str) -> None:
         self.show_and_raise()
@@ -2005,6 +2133,34 @@ class MainWindow(QMainWindow):
             "info",
         )
         self.reload_library()
+
+    def _toggle_pin_game(self, game_id: int) -> None:
+        g = self._get_game(game_id)
+        if not g:
+            return
+        g.is_pinned = not g.is_pinned
+        self.db.update_game(g)
+        self.show_toast(
+            f"Đã ghim '{g.title}' lên đầu danh sách!" if g.is_pinned else f"Đã bỏ ghim '{g.title}'",
+            "success" if g.is_pinned else "info",
+        )
+        self.reload_library()
+
+    def _on_detail_artwork_dropped(self, game_id: int, img_path: str) -> None:
+        g = self._get_game(game_id)
+        if not g:
+            return
+        copied = cache_image_copy(img_path, COVERS_DIR, max_size=(900, 1350), prefix=f"drop_{game_id}_cov")
+        if not copied:
+            self.show_toast("Không đọc được ảnh đã kéo thả.", "error")
+            return
+        if g.cover_path:
+            get_pixmap_cache().invalidate(g.cover_path)
+        get_pixmap_cache().invalidate(copied)
+        g.cover_path = copied
+        self.db.update_game(g)
+        self.reload_library()
+        self.show_toast(f"Đã đổi ảnh bìa mới cho '{g.title}'!", "success")
 
     def _set_rating(self, game_id: int, rating: int) -> None:
         g = self._get_game(game_id)
@@ -2090,6 +2246,10 @@ class MainWindow(QMainWindow):
         a_fav = QAction("★  Bỏ Yêu thích" if g.is_favorite else "☆  Thêm vào Yêu thích", menu)
         a_fav.triggered.connect(lambda: self._toggle_favorite(game_id))
         menu.addAction(a_fav)
+
+        a_pin = QAction("Bỏ ghim đầu" if g.is_pinned else "Ghim lên đầu danh sách", menu)
+        a_pin.triggered.connect(lambda: self._toggle_pin_game(game_id))
+        menu.addAction(a_pin)
 
         a_folder = QAction("Mở thư mục cài đặt", menu)
         a_folder.triggered.connect(lambda: self._open_game_folder(game_id))
@@ -2481,6 +2641,7 @@ class MainWindow(QMainWindow):
         if self._cleaned_up:
             return
         self._cleaned_up = True
+        self._save_window_state()
         if hasattr(self, "_periodic_update_timer"):
             self._periodic_update_timer.stop()
         if self._art_worker and self._art_worker.isRunning():
@@ -2533,6 +2694,7 @@ class MainWindow(QMainWindow):
             and self.tray._tray.isVisible()
         ):
             event.ignore()
+            self._save_window_state()
             self.hide()
             self.tray.notify(
                 "Nexus Game Launcher",

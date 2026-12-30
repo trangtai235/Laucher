@@ -153,6 +153,7 @@ class Sidebar(QWidget):
     game_dropped_on_folder = pyqtSignal(int, int)     # game_id, folder_id
     low_ram_toggled = pyqtSignal(bool)
     trim_ram_clicked = pyqtSignal()
+    shortcuts_clicked = pyqtSignal()
 
     def __init__(self, parent: Optional[QWidget] = None):
         super().__init__(parent)
@@ -288,13 +289,39 @@ class Sidebar(QWidget):
         scroll.setWidget(self._nav_container)
         root.addWidget(scroll, 1)
 
-        # Settings button
-        settings_btn = QPushButton("Cài đặt")
-        settings_btn.setObjectName("NavItem")
-        settings_btn.setCursor(Qt.PointingHandCursor)
-        settings_btn.setFixedHeight(36)
-        settings_btn.clicked.connect(self.settings_clicked.emit)
-        root.addWidget(settings_btn)
+        # Settings + Shortcuts footer row
+        foot_row = QHBoxLayout()
+        foot_row.setContentsMargins(0, 0, 0, 0)
+        foot_row.setSpacing(6)
+
+        self._btn_settings = QPushButton()
+        self._btn_settings.setObjectName("NavItem")
+        self._btn_settings.setCursor(Qt.PointingHandCursor)
+        self._btn_settings.setFixedHeight(36)
+        self._btn_settings.setToolTip("Mở cài đặt ứng dụng")
+        self._btn_settings.clicked.connect(self.settings_clicked.emit)
+        sr = QHBoxLayout(self._btn_settings)
+        sr.setContentsMargins(12, 0, 10, 0)
+        sr.setSpacing(8)
+        self._set_icon_lbl = QLabel("⚙")
+        self._set_icon_lbl.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self._set_icon_lbl.setStyleSheet("background: transparent; font-size: 14px; color: #38BDF8;")
+        self._set_txt_lbl = QLabel("Cài đặt")
+        self._set_txt_lbl.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self._set_txt_lbl.setStyleSheet("background: transparent; font-size: 13px; font-weight: 600; color: #E2E8F0;")
+        sr.addWidget(self._set_icon_lbl)
+        sr.addWidget(self._set_txt_lbl, 1)
+        foot_row.addWidget(self._btn_settings, 1)
+
+        btn_help = QPushButton("?")
+        btn_help.setObjectName("NavItem")
+        btn_help.setFixedSize(36, 36)
+        btn_help.setStyleSheet("text-align: center; padding: 0px; font-size: 13px; font-weight: 800;")
+        btn_help.setCursor(Qt.PointingHandCursor)
+        btn_help.setToolTip("Bảng phím tắt & Hướng dẫn nhanh (F1)")
+        btn_help.clicked.connect(self.shortcuts_clicked.emit)
+        foot_row.addWidget(btn_help)
+        root.addLayout(foot_row)
 
         # Persistent in-app Update button
         self._btn_update = QPushButton()
@@ -674,6 +701,11 @@ class Sidebar(QWidget):
         self._sync_update_style()
 
     def refresh_theme(self) -> None:
+        theme = get_current_theme()
+        self._set_icon_lbl.setStyleSheet(f"background: transparent; font-size: 14px; color: {theme['accent']};")
+        self._set_txt_lbl.setStyleSheet(
+            f"background: transparent; font-size: 13px; font-weight: 600; color: {theme['text_primary']};"
+        )
         for b in self._buttons:
             b.refresh_theme()
         self._sync_update_style()

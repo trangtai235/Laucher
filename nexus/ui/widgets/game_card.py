@@ -340,11 +340,21 @@ def paint_game_card_to_painter(
     painter.setPen(QColor(pinfo["color"]))
     painter.drawText(badge_rect, Qt.AlignCenter, badge_text)
 
-    # Custom folder color dots (up to 3, placed right after platform badge)
+    # Optional PIN pill + Custom folder color dots (up to 3, placed right after platform badge)
+    dot_x = badge_rect.right() + 5
+    max_right = card_fav_rect(card_rect).left() - 8
+    if game.is_pinned and dot_x + 30 <= max_right:
+        pin_rect = QRectF(dot_x, y0 + 9, 30, 21)
+        painter.setPen(QPen(QColor("#F59E0B"), 1))
+        painter.setBrush(QColor(9, 12, 22, 220))
+        painter.drawRoundedRect(pin_rect, 6, 6)
+        painter.setFont(_make_px_font(9, bold=True))
+        painter.setPen(QColor("#FBBF24"))
+        painter.drawText(pin_rect, Qt.AlignCenter, "PIN")
+        dot_x = pin_rect.right() + 5
+
     if folder_colors:
-        dot_x = badge_rect.right() + 6
         dot_y = badge_rect.center().y() - 4.0
-        max_right = card_fav_rect(card_rect).left() - 10
         for col_hex in folder_colors[:3]:
             if dot_x + 8 > max_right:
                 break

@@ -17,7 +17,7 @@ from PyQt5.QtWidgets import QAbstractItemView, QApplication, QFrame, QListView, 
 from ...config import get_platform_info
 from ...models import Game
 from ...pixmap_cache import get_pixmap_cache
-from ...utils import format_elapsed_clock, format_playtime, format_relative_time
+from ...utils import format_disk_size, format_elapsed_clock, format_playtime, format_relative_time
 from ..theme import get_current_theme
 from .game_card import (
     GAME_DRAG_MIME,
@@ -159,6 +159,16 @@ class GameListDelegate(QStyledItemDelegate):
         painter.drawText(p_rect, Qt.AlignCenter, p_label)
 
         cur_x = p_rect.right() + 8
+        if game.is_pinned and cur_x + 30 < text_right:
+            pin_rect = QRectF(cur_x, p_rect.top(), 30, 19)
+            painter.setBrush(QColor("#2B2217"))
+            painter.setPen(QPen(QColor("#F59E0B"), 1))
+            painter.drawRoundedRect(pin_rect, 5, 5)
+            painter.setFont(_make_px_font(9, bold=True))
+            painter.setPen(QColor("#FBBF24"))
+            painter.drawText(pin_rect, Qt.AlignCenter, "PIN")
+            cur_x = pin_rect.right() + 7
+
         for fcol in self._view.folder_colors_for(game.id)[:3]:
             if cur_x + 9 > text_right:
                 break
@@ -167,10 +177,14 @@ class GameListDelegate(QStyledItemDelegate):
             painter.drawEllipse(QRectF(cur_x, p_rect.center().y() - 4.0, 8.0, 8.0))
             cur_x += 12.0
 
-        if game.tags and cur_x + 24 < text_right:
+        meta_parts = list(game.tags[:3])
+        sz_txt = format_disk_size(game.install_size_bytes)
+        if sz_txt:
+            meta_parts.append(sz_txt)
+        if meta_parts and cur_x + 24 < text_right:
             tag_font = _make_px_font(11, bold=False)
             painter.setFont(tag_font)
-            tag_txt = " • ".join(game.tags[:3])
+            tag_txt = " • ".join(meta_parts)
             el_tags = QFontMetrics(tag_font).elidedText(tag_txt, Qt.ElideRight, int(text_right - cur_x))
             painter.setPen(QColor(theme["text_muted"]))
             painter.drawText(QRectF(cur_x, p_rect.top(), text_right - cur_x, 19), Qt.AlignLeft | Qt.AlignVCenter, el_tags)

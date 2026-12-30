@@ -21,7 +21,7 @@ from PyQt5.QtWidgets import (
 from ...config import COMPLETION_STATUSES, get_platform_info
 from ...models import Game, GameFolder
 from ...pixmap_cache import get_pixmap_cache
-from ...utils import format_elapsed_clock, format_playtime, format_relative_time
+from ...utils import format_disk_size, format_elapsed_clock, format_playtime, format_relative_time
 from ..flow_layout import FlowLayout
 from ..theme import get_current_theme
 from .game_card import _initials, deterministic_palette
@@ -30,7 +30,7 @@ from .game_card import _initials, deterministic_palette
 class _HeroHeader(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setFixedHeight(176)
+        self.setFixedHeight(142)
         self._hero_pm: Optional[QPixmap] = None
         self._cover_pm: Optional[QPixmap] = None
         self._scaled_bg: Optional[QPixmap] = None
@@ -88,23 +88,23 @@ class _HeroHeader(QWidget):
         painter.fillRect(self.rect(), fade)
 
         # Mini poster thumbnail in bottom-left of hero
-        poster_rect = QRectF(16, h - 104, 72, 96)
+        poster_rect = QRectF(16, h - 92, 62, 84)
         clip = QPainterPath()
-        clip.addRoundedRect(poster_rect, 10, 10)
+        clip.addRoundedRect(poster_rect, 9, 9)
         painter.save()
         painter.setClipPath(clip)
         if self._cover_pm is not None:
             pm = self._cover_pm
             if pm.width() / max(1, pm.height()) > 1.2:
                 painter.fillRect(poster_rect, QColor(theme["card"]))
-                scaled_p = pm.scaled(72, 96, Qt.KeepAspectRatio, Qt.SmoothTransformation)
-                px = int(poster_rect.x() + (72 - scaled_p.width()) / 2)
-                py = int(poster_rect.y() + (96 - scaled_p.height()) / 2)
+                scaled_p = pm.scaled(62, 84, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+                px = int(poster_rect.x() + (62 - scaled_p.width()) / 2)
+                py = int(poster_rect.y() + (84 - scaled_p.height()) / 2)
                 painter.drawPixmap(px, py, scaled_p)
             else:
-                scaled_p = pm.scaled(72, 96, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
-                px = int(poster_rect.x() + (72 - scaled_p.width()) / 2)
-                py = int(poster_rect.y() + (96 - scaled_p.height()) / 2)
+                scaled_p = pm.scaled(62, 84, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
+                px = int(poster_rect.x() + (62 - scaled_p.width()) / 2)
+                py = int(poster_rect.y() + (84 - scaled_p.height()) / 2)
                 painter.drawPixmap(px, py, scaled_p)
         else:
             c1, c2, _ = deterministic_palette(self._title)
@@ -138,14 +138,20 @@ class DetailPanel(QWidget):
     folder_removed = pyqtSignal(int, int)       # game_id, folder_id
     status_changed = pyqtSignal(int, str)       # game_id, status_key
     extras_requested = pyqtSignal(int)          # game_id (saves & screenshots)
+    pin_toggled = pyqtSignal(int)               # game_id (pin to top)
+    artwork_file_dropped = pyqtSignal(int, str) # game_id, local image path
+
+    _DROP_IMG_EXTS = (".jpg", ".jpeg", ".png", ".webp", ".bmp")
 
     def __init__(self, parent: Optional[QWidget] = None):
         super().__init__(parent)
         self.setObjectName("DetailPanel")
-        self.setFixedWidth(332)
+        self.setFixedWidth(326)
+        self.setAcceptDrops(True)
         self._game: Optional[Game] = None
         self._running = False
         self._elapsed = 0
+        self._drop_hover = False
 
         self._notes_timer = QTimer(self)
         self._notes_timer.setSingleShot(True)
@@ -186,13 +192,13 @@ class DetailPanel(QWidget):
         body_layout.addWidget(self._hero)
 
         inner = QVBoxLayout()
-        inner.setContentsMargins(14, 10, 14, 8)
-        inner.setSpacing(12)
+        inner.setContentsMargins(14, 8, 14, 8)
+        inner.setSpacing(9)
 
         # Title & platform badge
         self._title_lbl = QLabel("")
         self._title_lbl.setWordWrap(True)
-        self._title_lbl.setStyleSheet("font-size: 19px; font-weight: 800; color: #F8FAFC;")
+        self._title_lbl.setStyleSheet("font-size: 18px; font-weight: 800; color: #F8FAFC;")
         inner.addWidget(self._title_lbl)
 
         self._plat_lbl = QLabel("")
@@ -201,10 +207,18 @@ class DetailPanel(QWidget):
         self._status_btn.setFixedHeight(22)
         self._status_btn.setCursor(Qt.PointingHandCursor)
         self._status_btn.clicked.connect(self._show_status_menu)
+        self._size_lbl = QLabel("")
+        self._size_lbl.setFixedHeight(22)
+        self._size_lbl.setStyleSheet(
+            "font-size: 10px; font-weight: 700; color: #94A3B8; background-color: #162338; "
+            "border-radius: 6px; padding: 2px 7px;"
+        )
+        self._size_lbl.hide()
         plat_row = QHBoxLayout()
         plat_row.setSpacing(6)
         plat_row.addWidget(self._plat_lbl)
         plat_row.addWidget(self._status_btn)
+        plat_row.addWidget(self._size_lbl)
         plat_row.addStretch()
         inner.addLayout(plat_row)
 
@@ -299,18 +313,19 @@ class DetailPanel(QWidget):
 
         self._notes_edit = QPlainTextEdit()
         self._notes_edit.setPlaceholderText("Ví dụ: Save game, phím tắt, tiến độ cốt truyện, mod đã cài...")
-        self._notes_edit.setFixedHeight(78)
+        self._notes_edit.setFixedHeight(62)
         self._notes_edit.textChanged.connect(self._on_notes_text_changed)
         inner.addWidget(self._notes_edit)
 
-        # Action toolbar grid
-        act_lbl = QLabel("Thao tác nhanh")
-        act_lbl.setStyleSheet("font-size: 12px; color: #94A3B8; font-weight: 600;")
+        # Action toolbar grid (balanced 4x2 fits without scrolling)
+        act_lbl = QLabel("Thao tác nhanh  (kéo thả ảnh vào đây để đổi ảnh bìa)")
+        act_lbl.setStyleSheet("font-size: 11px; color: #94A3B8; font-weight: 600;")
         inner.addWidget(act_lbl)
 
         grid = QGridLayout()
-        grid.setSpacing(7)
+        grid.setSpacing(6)
         self._btn_fav = QPushButton("☆ Yêu thích")
+        self._btn_pin = QPushButton("Ghim đầu")
         self._btn_folder = QPushButton("Mở thư mục")
         self._btn_art = QPushButton("Ảnh bìa")
         self._btn_edit = QPushButton("Chỉnh sửa")
@@ -319,12 +334,22 @@ class DetailPanel(QWidget):
         self._btn_delete = QPushButton("Xóa game")
         self._btn_delete.setObjectName("DangerButton")
 
-        for b in (self._btn_fav, self._btn_folder, self._btn_art, self._btn_edit, self._btn_hide, self._btn_extras, self._btn_delete):
+        for b in (
+            self._btn_fav,
+            self._btn_pin,
+            self._btn_folder,
+            self._btn_art,
+            self._btn_edit,
+            self._btn_hide,
+            self._btn_extras,
+            self._btn_delete,
+        ):
             b.setCursor(Qt.PointingHandCursor)
-            b.setFixedHeight(34)
-            b.setStyleSheet("padding: 4px 8px; font-size: 12px;")
+            b.setFixedHeight(32)
+            b.setStyleSheet("padding: 4px 7px; font-size: 12px;")
 
         self._btn_fav.clicked.connect(lambda: self._game and self._game.id and self.favorite_toggled.emit(self._game.id))
+        self._btn_pin.clicked.connect(lambda: self._game and self._game.id and self.pin_toggled.emit(self._game.id))
         self._btn_folder.clicked.connect(lambda: self._game and self._game.id and self.open_folder_requested.emit(self._game.id))
         self._btn_art.clicked.connect(lambda: self._game and self._game.id and self.artwork_requested.emit(self._game.id))
         self._btn_edit.clicked.connect(lambda: self._game and self._game.id and self.edit_requested.emit(self._game.id))
@@ -333,12 +358,13 @@ class DetailPanel(QWidget):
         self._btn_delete.clicked.connect(lambda: self._game and self._game.id and self.delete_requested.emit(self._game.id))
 
         grid.addWidget(self._btn_fav, 0, 0)
-        grid.addWidget(self._btn_folder, 0, 1)
-        grid.addWidget(self._btn_art, 1, 0)
-        grid.addWidget(self._btn_edit, 1, 1)
-        grid.addWidget(self._btn_hide, 2, 0)
-        grid.addWidget(self._btn_delete, 2, 1)
-        grid.addWidget(self._btn_extras, 3, 0, 1, 2)
+        grid.addWidget(self._btn_pin, 0, 1)
+        grid.addWidget(self._btn_folder, 1, 0)
+        grid.addWidget(self._btn_art, 1, 1)
+        grid.addWidget(self._btn_edit, 2, 0)
+        grid.addWidget(self._btn_extras, 2, 1)
+        grid.addWidget(self._btn_hide, 3, 0)
+        grid.addWidget(self._btn_delete, 3, 1)
         inner.addLayout(grid)
 
         # Executable path footer
@@ -408,9 +434,57 @@ class DetailPanel(QWidget):
         self._notes_edit.blockSignals(False)
 
         self._btn_fav.setText("★ Bỏ thích" if game.is_favorite else "☆ Yêu thích")
+        self._btn_pin.setText("Bỏ ghim đầu" if game.is_pinned else "Ghim đầu")
         self._btn_hide.setText("Hiện game" if game.is_hidden else "Ẩn game")
+        sz_txt = format_disk_size(game.install_size_bytes)
+        if sz_txt:
+            self._size_lbl.setText(sz_txt)
+            self._size_lbl.show()
+        else:
+            self._size_lbl.hide()
         self._path_lbl.setText(f"Nguồn: {game.executable_path}")
         self.show()
+
+    def _first_dropped_image(self, event) -> Optional[str]:
+        md = event.mimeData()
+        if md is None or not md.hasUrls():
+            return None
+        for u in md.urls():
+            if u.isLocalFile():
+                fp = u.toLocalFile()
+                if fp.lower().endswith(self._DROP_IMG_EXTS) and Path(fp).is_file():
+                    return fp
+        return None
+
+    def _set_drop_hover(self, active: bool) -> None:
+        if self._drop_hover == active:
+            return
+        self._drop_hover = active
+        if active:
+            ac = get_current_theme()["accent"]
+            self.setStyleSheet(f"#DetailPanel {{ border-left: 2.5px dashed {ac}; }}")
+        else:
+            self.setStyleSheet("")
+
+    def dragEnterEvent(self, event):
+        if self._game is not None and self._first_dropped_image(event):
+            event.acceptProposedAction()
+            self._set_drop_hover(True)
+            return
+        event.ignore()
+
+    def dragLeaveEvent(self, event):
+        self._set_drop_hover(False)
+        super().dragLeaveEvent(event)
+
+    def dropEvent(self, event):
+        self._set_drop_hover(False)
+        img_path = self._first_dropped_image(event)
+        if img_path and self._game is not None and self._game.id is not None:
+            event.acceptProposedAction()
+            self.artwork_file_dropped.emit(self._game.id, img_path)
+            return
+        event.ignore()
 
     def release_memory(self) -> None:
         self._hero.clear_pixmaps()

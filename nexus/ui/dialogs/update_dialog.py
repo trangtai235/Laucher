@@ -15,6 +15,7 @@ from PyQt5.QtWidgets import (
     QPlainTextEdit,
     QProgressBar,
     QPushButton,
+    QSizePolicy,
     QVBoxLayout,
 )
 
@@ -175,8 +176,8 @@ class UpdateDialog(QDialog):
         self._restart_timer.timeout.connect(self._emit_git_restart)
 
         self.setWindowTitle("Cập nhật — Nexus Game Launcher")
-        self.resize(640, 535)
-        self.setMinimumSize(540, 440)
+        self.resize(680, 540)
+        self.setMinimumSize(560, 450)
 
         self._build_ui()
 
@@ -246,6 +247,29 @@ class UpdateDialog(QDialog):
 
         layout.addWidget(header_card)
 
+        # Toolbar row above release notes (keeps bottom footer clean & unclipped)
+        notes_hdr = QHBoxLayout()
+        notes_hdr.setSpacing(8)
+        notes_title = QLabel("Ghi chú phát hành & thay đổi")
+        notes_title.setStyleSheet(f"font-size: 12px; font-weight: 700; color: {theme['text_secondary']};")
+        notes_hdr.addWidget(notes_title)
+        notes_hdr.addStretch()
+
+        self._btn_github = QPushButton("Mở GitHub")
+        self._btn_github.setObjectName("ChipButton")
+        self._btn_github.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+        self._btn_github.setCursor(Qt.PointingHandCursor)
+        self._btn_github.clicked.connect(self._open_github)
+        notes_hdr.addWidget(self._btn_github)
+
+        self._btn_history = QPushButton("Lịch sử phiên bản")
+        self._btn_history.setObjectName("ChipButton")
+        self._btn_history.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+        self._btn_history.setCursor(Qt.PointingHandCursor)
+        self._btn_history.clicked.connect(self._toggle_history)
+        notes_hdr.addWidget(self._btn_history)
+        layout.addLayout(notes_hdr)
+
         # Release notes / commit list
         self._notes_edit = QPlainTextEdit()
         self._notes_edit.setReadOnly(True)
@@ -267,26 +291,14 @@ class UpdateDialog(QDialog):
         self._safety_lbl.setStyleSheet(f"font-size: 11px; color: {theme['text_muted']};")
         layout.addWidget(self._safety_lbl)
 
-        # Bottom action buttons
+        # Bottom action buttons (spacious, fixed size policy -> zero text clipping)
         btn_row = QHBoxLayout()
-        btn_row.setSpacing(8)
-
-        self._btn_github = QPushButton("Mở GitHub")
-        self._btn_github.setObjectName("SecondaryButton")
-        self._btn_github.setCursor(Qt.PointingHandCursor)
-        self._btn_github.clicked.connect(self._open_github)
-        btn_row.addWidget(self._btn_github)
-
-        self._btn_history = QPushButton("Lịch sử phiên bản")
-        self._btn_history.setObjectName("SecondaryButton")
-        self._btn_history.setCursor(Qt.PointingHandCursor)
-        self._btn_history.clicked.connect(self._toggle_history)
-        btn_row.addWidget(self._btn_history)
-
+        btn_row.setSpacing(10)
         btn_row.addStretch()
 
         self._btn_cancel_dl = QPushButton("Hủy tải")
         self._btn_cancel_dl.setObjectName("DangerButton")
+        self._btn_cancel_dl.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
         self._btn_cancel_dl.setCursor(Qt.PointingHandCursor)
         self._btn_cancel_dl.clicked.connect(self._cancel_download)
         self._btn_cancel_dl.hide()
@@ -294,6 +306,7 @@ class UpdateDialog(QDialog):
 
         self._btn_alt_exe = QPushButton("Cài bản Windows (.exe)")
         self._btn_alt_exe.setObjectName("SecondaryButton")
+        self._btn_alt_exe.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
         self._btn_alt_exe.setCursor(Qt.PointingHandCursor)
         self._btn_alt_exe.clicked.connect(lambda: self._start_download("installer"))
         self._btn_alt_exe.hide()
@@ -301,6 +314,7 @@ class UpdateDialog(QDialog):
 
         self._btn_install = QPushButton("Cập nhật && Khởi động lại")
         self._btn_install.setObjectName("PlayButton")
+        self._btn_install.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
         self._btn_install.setCursor(Qt.PointingHandCursor)
         self._btn_install.clicked.connect(self._trigger_primary_action)
         self._btn_install.hide()
@@ -308,12 +322,14 @@ class UpdateDialog(QDialog):
 
         self._btn_restart_now = QPushButton("Khởi động lại ngay")
         self._btn_restart_now.setObjectName("PlayButton")
+        self._btn_restart_now.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
         self._btn_restart_now.setCursor(Qt.PointingHandCursor)
         self._btn_restart_now.clicked.connect(self._emit_git_restart)
         self._btn_restart_now.hide()
         btn_row.addWidget(self._btn_restart_now)
 
         self._btn_close = QPushButton("Đóng")
+        self._btn_close.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
         self._btn_close.clicked.connect(self.reject)
         btn_row.addWidget(self._btn_close)
 

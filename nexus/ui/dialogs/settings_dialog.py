@@ -351,6 +351,25 @@ class SettingsDialog(QDialog):
         self.chk_ram_warn.setChecked(bool(self.db.get_setting("ram_warning_enabled", True)))
         grl.addWidget(self.chk_ram_warn)
 
+        rem_row = QHBoxLayout()
+        rem_lbl = QLabel("Nhắc nghỉ ngơi khi chơi liên tục:")
+        self.reminder_combo = QComboBox()
+        for mins, rlbl in (
+            (0, "Tắt"),
+            (45, "Mỗi 45 phút"),
+            (60, "Mỗi 60 phút"),
+            (90, "Mỗi 90 phút"),
+            (120, "Mỗi 120 phút"),
+        ):
+            self.reminder_combo.addItem(rlbl, mins)
+        cur_rem = int(self.db.get_setting("play_reminder_minutes", 0) or 0)
+        ridx = self.reminder_combo.findData(cur_rem)
+        if ridx >= 0:
+            self.reminder_combo.setCurrentIndex(ridx)
+        rem_row.addWidget(rem_lbl)
+        rem_row.addWidget(self.reminder_combo, 1)
+        grl.addLayout(rem_row)
+
         self.chk_gm_throttle = QCheckBox("Tự hạ ưu tiên CPU các app nền nặng khi chơi (không tắt tab)")
         self.chk_gm_throttle.setChecked(bool(self.db.get_setting("game_mode_throttle_apps", False)))
         grl.addWidget(self.chk_gm_throttle)
@@ -654,6 +673,7 @@ class SettingsDialog(QDialog):
         self.db.set_setting("game_mode_on_battery", self.chk_gm_batt.isChecked())
         self.db.set_setting("battery_warning_enabled", self.chk_batt_warn.isChecked())
         self.db.set_setting("ram_warning_enabled", self.chk_ram_warn.isChecked())
+        self.db.set_setting("play_reminder_minutes", int(self.reminder_combo.currentData() or 0))
         self.db.set_setting("game_mode_throttle_apps", self.chk_gm_throttle.isChecked())
         self.db.set_setting("game_mode_throttle_list", self.throttle_list_edit.text().strip())
         self.db.set_setting("gamepad_enabled", self.chk_gamepad.isChecked())

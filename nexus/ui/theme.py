@@ -1,4 +1,8 @@
+import tempfile
+from pathlib import Path
 from typing import Optional
+
+from PIL import Image, ImageDraw
 
 THEMES = {
     "cyber_nebula": {
@@ -268,10 +272,48 @@ def get_current_theme_name() -> str:
     return _current_theme_name
 
 
+_GLYPH_CACHE: dict[str, str] = {}
+
+
+def get_ui_glyph_url(name: str) -> str:
+    """Return POSIX file path of a crisp Pillow-rendered PNG glyph (zero QtSvg dependency)."""
+    if name in _GLYPH_CACHE and Path(_GLYPH_CACHE[name]).is_file():
+        return _GLYPH_CACHE[name]
+
+    out_dir = Path(tempfile.gettempdir()) / "nexus_ui_glyphs"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    out_path = out_dir / f"{name}.png"
+    if not out_path.is_file():
+        if name.startswith("check_"):
+            color = "#06111F" if name.endswith("dark") else "#FFFFFF"
+            size = 64
+            im = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+            d = ImageDraw.Draw(im)
+            d.line([(14, 34), (27, 47), (51, 18)], fill=color, width=9, joint="curve")
+            im = im.resize((16, 16), Image.Resampling.LANCZOS)
+            im.save(out_path, "PNG")
+        else:
+            color = "#334155" if name.endswith("dark") else "#CBD5E1"
+            size = 48
+            im = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+            d = ImageDraw.Draw(im)
+            d.line([(8, 16), (24, 33), (40, 16)], fill=color, width=7, joint="curve")
+            im = im.resize((12, 12), Image.Resampling.LANCZOS)
+            im.save(out_path, "PNG")
+
+    posix = out_path.resolve().as_posix()
+    _GLYPH_CACHE[name] = posix
+    return posix
+
+
 def get_stylesheet(theme_name: Optional[str] = None) -> str:
     if theme_name:
         set_current_theme(theme_name)
     p = get_current_theme()
+    check_key = "check_dark" if _contrast_fg(p["accent"]) == "#06111F" else "check_light"
+    chev_key = "chevron_dark" if _contrast_fg(p["surface"]) == "#06111F" else "chevron_light"
+    check_url = get_ui_glyph_url(check_key)
+    chev_url = get_ui_glyph_url(chev_key)
     return f"""
     QWidget {{
         font-family: "Segoe UI", "Arial", sans-serif;
@@ -403,10 +445,13 @@ def get_stylesheet(theme_name: Optional[str] = None) -> str:
         background-color: {p["surface"]};
         border: 1px solid {p["border"]};
         border-radius: 10px;
-        padding: 7px 12px;
+        padding: 6px 12px;
         color: {p["text_primary"]};
         selection-background-color: {p["accent"]};
         selection-color: {p["accent_fg"]};
+    }}
+    QLineEdit {{
+        min-height: 22px;
     }}
     QLineEdit:focus, QPlainTextEdit:focus, QTextEdit:focus {{
         border: 1.5px solid {p["accent"]};
@@ -445,13 +490,10 @@ def get_stylesheet(theme_name: Optional[str] = None) -> str:
         width: 22px;
     }}
     QComboBox::down-arrow {{
-        image: none;
-        width: 0px;
-        height: 0px;
-        border-left: 4px solid transparent;
-        border-right: 4px solid transparent;
-        border-top: 5px solid {p["text_secondary"]};
-        margin-right: 8px;
+        image: url("{chev_url}");
+        width: 10px;
+        height: 10px;
+        margin-right: 6px;
     }}
     QComboBox QAbstractItemView {{
         background-color: {p["surface"]};
@@ -469,7 +511,8 @@ def get_stylesheet(theme_name: Optional[str] = None) -> str:
         background-color: {p["card"]};
         border: 1px solid {p["border"]};
         border-radius: 9px;
-        padding: 7px 14px;
+        padding: 6px 13px;
+        min-height: 20px;
         color: {p["text_primary"]};
         font-weight: 500;
     }}
@@ -666,7 +709,7 @@ def get_stylesheet(theme_name: Optional[str] = None) -> str:
         width: 17px;
         height: 17px;
         border-radius: 5px;
-        border: 1px solid {p["border_strong"]};
+        border: 1.5px solid {p["border_strong"]};
         background-color: {p["surface"]};
     }}
     QCheckBox::indicator:hover {{
@@ -675,6 +718,35 @@ def get_stylesheet(theme_name: Optional[str] = None) -> str:
     QCheckBox::indicator:checked {{
         background-color: {p["accent"]};
         border-color: {p["accent"]};
+        image: url("{check_url}");
+    }}
+
+    /* Gaming Sliders */
+    QSlider::groove:horizontal {{
+        height: 6px;
+        border-radius: 3px;
+        background-color: {p["bg"]};
+        border: 1px solid {p["border"]};
+    }}
+    QSlider::sub-page:horizontal {{
+        background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 {p["accent"]}, stop:1 {p["accent2"]});
+        border-radius: 3px;
+    }}
+    QSlider::add-page:horizontal {{
+        background-color: {p["surface"]};
+        border-radius: 3px;
+    }}
+    QSlider::handle:horizontal {{
+        width: 16px;
+        height: 16px;
+        margin: -6px 0px;
+        border-radius: 8px;
+        background-color: {p["text_primary"]};
+        border: 2.5px solid {p["accent"]};
+    }}
+    QSlider::handle:horizontal:hover {{
+        background-color: {p["accent"]};
+        border-color: {p["text_primary"]};
     }}
 
     /* Context Menu */
@@ -715,6 +787,11 @@ def get_stylesheet(theme_name: Optional[str] = None) -> str:
         background-color: {p["nav_active_bg"]};
         color: {p["accent"]};
     }}
+    QListWidget::indicator:checked {{
+        background-color: {p["accent"]};
+        border-color: {p["accent"]};
+        image: url("{check_url}");
+    }}
     QHeaderView::section {{
         background-color: {p["card"]};
         color: {p["text_secondary"]};
@@ -736,12 +813,12 @@ def get_stylesheet(theme_name: Optional[str] = None) -> str:
         color: {p["text_secondary"]};
         border: 1px solid {p["border"]};
         border-bottom: none;
-        padding: 9px 20px;
-        min-width: 120px;
+        padding: 9px 22px;
+        min-width: 148px;
         margin-right: 4px;
         border-top-left-radius: 9px;
         border-top-right-radius: 9px;
-        font-weight: 600;
+        font-weight: 700;
     }}
     QTabBar::tab:hover {{
         color: {p["text_primary"]};

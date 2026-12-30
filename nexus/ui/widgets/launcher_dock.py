@@ -1,6 +1,6 @@
 from typing import Optional
 
-from PyQt5.QtCore import QPoint, Qt, pyqtSignal
+from PyQt5.QtCore import QEvent, QPoint, Qt, pyqtSignal
 from PyQt5.QtGui import QColor, QCursor, QFont, QPainter, QPainterPath, QPixmap
 from PyQt5.QtWidgets import (
     QAction,
@@ -68,9 +68,9 @@ class _LauncherPill(QPushButton):
         self._lbl.setStyleSheet("background: transparent; color: #F1F5F9; font-size: 12px; font-weight: 600;")
         row.addWidget(self._lbl)
 
-        # Ensure button width accommodates child layout
+        # Ensure button width accommodates child layout with generous padding (prevents right-edge clipping)
         fm = self.fontMetrics()
-        self.setMinimumWidth(fm.horizontalAdvance(app.name) + 52)
+        self.setMinimumWidth(fm.horizontalAdvance(app.name) + 58)
         self.refresh_style()
 
     def refresh_style(self) -> None:
@@ -140,10 +140,11 @@ class LauncherDock(QWidget):
         self._scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self._scroll.setFixedHeight(42)
+        self._scroll.viewport().installEventFilter(self)
 
         self._host = QWidget()
         self._pills_layout = QHBoxLayout(self._host)
-        self._pills_layout.setContentsMargins(0, 4, 0, 4)
+        self._pills_layout.setContentsMargins(0, 4, 14, 4)
         self._pills_layout.setSpacing(8)
         self._scroll.setWidget(self._host)
         outer.addWidget(self._scroll, 1)
@@ -202,6 +203,15 @@ class LauncherDock(QWidget):
             self._pills_layout.addWidget(pill)
             self._pills.append(pill)
         self._pills_layout.addStretch()
+
+    def eventFilter(self, obj, event):
+        if obj is self._scroll.viewport() and event.type() == QEvent.Wheel:
+            delta = event.angleDelta().y() or event.angleDelta().x()
+            if delta:
+                hbar = self._scroll.horizontalScrollBar()
+                hbar.setValue(hbar.value() - delta)
+                return True
+        return super().eventFilter(obj, event)
 
     def refresh_theme(self) -> None:
         theme = get_current_theme()

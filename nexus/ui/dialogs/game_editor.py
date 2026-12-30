@@ -5,6 +5,7 @@ from PyQt5.QtCore import Qt
 from PyQt5.QtGui import QPixmap
 from PyQt5.QtWidgets import (
     QAction,
+    QApplication,
     QCheckBox,
     QComboBox,
     QDialog,
@@ -61,7 +62,9 @@ class GameEditorDialog(QDialog):
         self._folder_chip_btns: dict[int, QPushButton] = {}
 
         self.setWindowTitle("Chỉnh sửa trò chơi" if self._editing else "Thêm trò chơi mới")
-        self.resize(720, 810)
+        screen = QApplication.primaryScreen()
+        avail_h = screen.availableGeometry().height() if screen is not None else 768
+        self.resize(700, min(740, max(540, avail_h - 60)))
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(20, 16, 20, 16)

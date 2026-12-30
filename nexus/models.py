@@ -35,6 +35,8 @@ class Game:
     companion_apps: list[dict] = field(default_factory=list)  # [{"name": str, "path": str, "args": str, "auto_close": bool}]
     save_dir: str = ""
     screenshots_dir: str = ""
+    is_pinned: bool = False
+    install_size_bytes: int = 0
     added_at: str = field(default_factory=now_iso)
     updated_at: str = field(default_factory=now_iso)
 

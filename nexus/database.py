@@ -128,6 +128,10 @@ class GameDatabase:
                 self._conn.execute("ALTER TABLE games ADD COLUMN save_dir TEXT DEFAULT ''")
             if "screenshots_dir" not in cols:
                 self._conn.execute("ALTER TABLE games ADD COLUMN screenshots_dir TEXT DEFAULT ''")
+            if "is_pinned" not in cols:
+                self._conn.execute("ALTER TABLE games ADD COLUMN is_pinned INTEGER DEFAULT 0")
+            if "install_size_bytes" not in cols:
+                self._conn.execute("ALTER TABLE games ADD COLUMN install_size_bytes INTEGER DEFAULT 0")
 
     def optimize_memory(self) -> None:
         try:
@@ -184,6 +188,8 @@ class GameDatabase:
             companion_apps=[c for c in comp_apps if isinstance(c, dict) and c.get("path")],
             save_dir=str(row["save_dir"] or "") if "save_dir" in keys else "",
             screenshots_dir=str(row["screenshots_dir"] or "") if "screenshots_dir" in keys else "",
+            is_pinned=bool(row["is_pinned"]) if "is_pinned" in keys else False,
+            install_size_bytes=int(row["install_size_bytes"] or 0) if "install_size_bytes" in keys else 0,
             added_at=row["added_at"] or "",
             updated_at=row["updated_at"] or "",
         )
@@ -207,9 +213,9 @@ class GameDatabase:
                     rating, is_favorite, is_hidden, play_count,
                     total_playtime_seconds, last_played_at,
                     completion_status, cpu_priority, companion_apps_json,
-                    save_dir, screenshots_dir,
+                    save_dir, screenshots_dir, is_pinned, install_size_bytes,
                     added_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     game.title.strip(),
@@ -237,6 +243,8 @@ class GameDatabase:
                     json.dumps(game.companion_apps or [], ensure_ascii=False),
                     game.save_dir or "",
                     game.screenshots_dir or "",
+                    int(bool(game.is_pinned)),
+                    int(max(0, game.install_size_bytes or 0)),
                     game.added_at,
                     game.updated_at,
                 ),
@@ -260,7 +268,7 @@ class GameDatabase:
                     rating=?, is_favorite=?, is_hidden=?, play_count=?,
                     total_playtime_seconds=?, last_played_at=?,
                     completion_status=?, cpu_priority=?, companion_apps_json=?,
-                    save_dir=?, screenshots_dir=?,
+                    save_dir=?, screenshots_dir=?, is_pinned=?, install_size_bytes=?,
                     updated_at=?
                 WHERE id=?
                 """,
@@ -290,11 +298,20 @@ class GameDatabase:
                     json.dumps(game.companion_apps or [], ensure_ascii=False),
                     game.save_dir or "",
                     game.screenshots_dir or "",
+                    int(bool(game.is_pinned)),
+                    int(max(0, game.install_size_bytes or 0)),
                     game.updated_at,
                     game.id,
                 ),
             )
         return game
+
+    def update_game_install_size(self, game_id: int, size_bytes: int) -> None:
+        with self._conn:
+            self._conn.execute(
+                "UPDATE games SET install_size_bytes=?, updated_at=? WHERE id=?",
+                (int(max(0, size_bytes)), now_iso(), int(game_id)),
+            )
 
     def delete_game(self, game_id: int) -> None:
         with self._conn:
@@ -518,6 +535,8 @@ class GameDatabase:
                     "companion_apps": g.companion_apps,
                     "save_dir": g.save_dir,
                     "screenshots_dir": g.screenshots_dir,
+                    "is_pinned": g.is_pinned,
+                    "install_size_bytes": g.install_size_bytes,
                     "added_at": g.added_at,
                 }
                 for g in games
@@ -608,6 +627,8 @@ class GameDatabase:
                     companion_apps=item.get("companion_apps", []) if isinstance(item.get("companion_apps"), list) else [],
                     save_dir=str(item.get("save_dir") or ""),
                     screenshots_dir=str(item.get("screenshots_dir") or ""),
+                    is_pinned=bool(item.get("is_pinned", False)),
+                    install_size_bytes=int(item.get("install_size_bytes", 0) or 0),
                     added_at=item.get("added_at", now_iso()),
                 )
                 target_game = self.add_game(game)

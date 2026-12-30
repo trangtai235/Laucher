@@ -17,6 +17,7 @@ SORT_OPTIONS = [
     ("title_desc", "Tên Z → A"),
     ("playtime", "Chơi nhiều nhất"),
     ("rating", "Đánh giá cao"),
+    ("size_desc", "Dung lượng lớn nhất"),
     ("added", "Mới thêm"),
 ]
 
@@ -44,36 +45,47 @@ class TopBar(QWidget):
     scan_clicked = pyqtSignal()
     add_clicked = pyqtSignal()
     update_clicked = pyqtSignal()
+    sidebar_toggle_clicked = pyqtSignal()
 
     def __init__(self, sort_by: str = "recent", theme_name: str = "cyber_nebula", parent=None):
         super().__init__(parent)
         self.setObjectName("TopBar")
-        self.setFixedHeight(62)
+        self.setFixedHeight(60)
 
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(14, 12, 14, 12)
+        layout.setContentsMargins(12, 11, 14, 11)
         layout.setSpacing(6)
+
+        btn_sb = QPushButton("☰")
+        btn_sb.setObjectName("GhostButton")
+        btn_sb.setFixedSize(32, 34)
+        btn_sb.setStyleSheet("font-size: 15px; font-weight: 700; padding: 0px;")
+        btn_sb.setToolTip("Thu gọn / Mở rộng thanh bên (Ctrl+B)")
+        btn_sb.setCursor(Qt.PointingHandCursor)
+        btn_sb.clicked.connect(self.sidebar_toggle_clicked.emit)
+        layout.addWidget(btn_sb)
 
         # Search input
         self.search_input = QLineEdit()
         self.search_input.setObjectName("SearchInput")
-        self.search_input.setPlaceholderText("Tìm game... (Ctrl+K)")
+        self.search_input.setPlaceholderText("Tìm... (Ctrl+K)")
+        self.search_input.setToolTip("Tìm nhanh theo tên game, thẻ thể loại, nền tảng hoặc tên thư mục (Ctrl+K)")
         self.search_input.setClearButtonEnabled(True)
-        self.search_input.setMinimumWidth(118)
+        self.search_input.setMinimumWidth(120)
         self.search_input.textChanged.connect(self.search_changed.emit)
-        layout.addWidget(self.search_input, 1)
+        layout.addWidget(self.search_input, 2)
 
         compact_combo_css = (
-            "QComboBox { padding: 6px 6px 6px 8px; font-size: 12px; }"
-            "QComboBox::drop-down { width: 18px; }"
+            "QComboBox { padding: 5px 4px 5px 8px; font-size: 12px; }"
+            "QComboBox::drop-down { width: 16px; }"
         )
 
         # Theme picker with color swatches + custom theme studio option
         self._last_theme_name = theme_name
         self.theme_combo = QComboBox()
         self.theme_combo.setToolTip("Đổi tông màu giao diện tức thì hoặc tự tùy chỉnh màu riêng")
-        self.theme_combo.setMinimumWidth(128)
-        self.theme_combo.setMaximumWidth(144)
+        self.theme_combo.setMinimumWidth(118)
+        self.theme_combo.setMaximumWidth(134)
         self.theme_combo.setStyleSheet(compact_combo_css)
         for tkey, tinfo in get_all_themes().items():
             short = tinfo["label"].split(" (")[0]
@@ -87,8 +99,8 @@ class TopBar(QWidget):
 
         # Sort combobox
         self.sort_combo = QComboBox()
-        self.sort_combo.setMinimumWidth(114)
-        self.sort_combo.setMaximumWidth(132)
+        self.sort_combo.setMinimumWidth(104)
+        self.sort_combo.setMaximumWidth(116)
         self.sort_combo.setStyleSheet(compact_combo_css)
         for key, label in SORT_OPTIONS:
             self.sort_combo.addItem(label, key)
@@ -100,8 +112,8 @@ class TopBar(QWidget):
         )
         layout.addWidget(self.sort_combo)
 
-        btn_compact_css = "padding: 6px 10px; font-size: 12px;"
-        btn_bold_css = "padding: 6px 10px; font-size: 12px; font-weight: 700; border-radius: 9px;"
+        btn_compact_css = "padding: 5px 9px; font-size: 12px;"
+        btn_bold_css = "padding: 5px 9px; font-size: 12px; font-weight: 700; border-radius: 9px;"
 
         # Action buttons
         btn_random = QPushButton("Ngẫu nhiên")

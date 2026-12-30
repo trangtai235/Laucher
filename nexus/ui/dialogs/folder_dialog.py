@@ -20,7 +20,7 @@ from ...config import FOLDER_COLORS, get_platform_info
 from ...database import GameDatabase
 from ...models import Game, GameFolder
 from ...utils import normalize_search_text
-from ..theme import get_current_theme
+from ..theme import get_current_theme, get_ui_glyph_url
 
 
 def make_color_dot_icon(hex_color: str, size: int = 12) -> QIcon:
@@ -120,6 +120,8 @@ class _GameChecklistPanel(QWidget):
 
         self._list = QListWidget()
         self._list.setSpacing(2)
+        check_key = "check_dark" if theme.get("accent_fg") == "#06111F" else "check_light"
+        check_url = get_ui_glyph_url(check_key)
         self._list.setStyleSheet(
             f"QListWidget {{ background-color: {theme['bg']}; border: 1px solid {theme['border']}; border-radius: 10px; padding: 4px; }}"
             f"QListWidget::item {{ border-radius: 7px; padding: 6px 8px; }}"
@@ -127,7 +129,7 @@ class _GameChecklistPanel(QWidget):
             f"QListWidget::item:selected {{ background-color: {theme['nav_active_bg']}; color: {theme['text_primary']}; }}"
             f"QListWidget::indicator {{ width: 16px; height: 16px; border-radius: 4px; border: 1.5px solid {theme['border_strong']}; background-color: {theme['surface']}; }}"
             f"QListWidget::indicator:hover {{ border-color: {theme['accent']}; }}"
-            f"QListWidget::indicator:checked {{ background-color: {theme['accent']}; border-color: {theme['accent']}; }}"
+            f"QListWidget::indicator:checked {{ background-color: {theme['accent']}; border-color: {theme['accent']}; image: url(\"{check_url}\"); }}"
         )
         self._list.itemChanged.connect(self._on_item_changed)
         self._list.itemClicked.connect(self._on_item_clicked)

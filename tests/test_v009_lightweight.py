@@ -32,6 +32,8 @@ class TestV009Lightweight(unittest.TestCase):
         self.db = GameDatabase(self.tdp / "test_v009.db")
 
     def tearDown(self):
+        get_pixmap_cache()._pool.waitForDone(2000)
+        get_pixmap_cache().clear()
         self.db.close()
         self._tmp.cleanup()
 
