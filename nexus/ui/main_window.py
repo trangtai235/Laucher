@@ -152,24 +152,22 @@ class _SaveBackupWorker(QThread):
         self.finished_msg.emit(ok, msg)
 
 
-class _SupabasePushWorker(QThread):
-    finished_sync = pyqtSignal(bool, str)
+class _AccountSyncWorker(QThread):
+    finished_sync = pyqtSignal(bool, str, dict)
 
-    def __init__(self, db: GameDatabase, url: str, key: str):
+    def __init__(self, db: GameDatabase):
         super().__init__()
         self._db = db
-        self._url = url
-        self._key = key
 
     def run(self):
         try:
             from ..supabase_sync import SupabaseSyncClient
 
-            client = SupabaseSyncClient(self._url, self._key)
-            ok, msg = client.push_library(self._db, app_version=APP_VERSION)
-            self.finished_sync.emit(ok, msg)
+            client = SupabaseSyncClient()
+            ok, msg, stats = client.sync_library(self._db, app_version=APP_VERSION)
+            self.finished_sync.emit(ok, msg, stats if isinstance(stats, dict) else {})
         except Exception as exc:
-            self.finished_sync.emit(False, str(exc))
+            self.finished_sync.emit(False, str(exc), {})
 
 
 class _WallpaperHost(QWidget):
@@ -255,7 +253,7 @@ class MainWindow(QMainWindow):
         self._start_maximized = bool(self.db.get_setting("window_maximized", False))
         self._art_worker: Optional[_AutoArtWorker] = None
         self._save_backup_worker: Optional[_SaveBackupWorker] = None
-        self._supabase_sync_worker: Optional[_SupabasePushWorker] = None
+        self._supabase_sync_worker: Optional[_AccountSyncWorker] = None
         self._launcher_scan_worker: Optional[_LauncherScanWorker] = None
         self._update_check_worker: Optional[_UpdateCheckWorker] = None
         self._update_result: Optional[UpdateCheckResult] = None
@@ -323,6 +321,7 @@ class MainWindow(QMainWindow):
 
         self._build_ui()
         self._bind_shortcuts()
+        self._refresh_sidebar_account()
 
         self.monitor.stats_updated.connect(self.sidebar.update_system_stats)
         self._apply_performance_settings(trim_now=False)
@@ -347,6 +346,7 @@ class MainWindow(QMainWindow):
             if self.db.get_setting("auto_check_updates", True):
                 QTimer.singleShot(2500, self._check_updates_silently)
                 self._periodic_update_timer.start()
+            QTimer.singleShot(2200, self._auto_sync_account_on_startup)
 
     def _build_ui(self) -> None:
         central = QWidget()
@@ -358,6 +358,7 @@ class MainWindow(QMainWindow):
         # Sidebar
         self.sidebar = Sidebar()
         self.sidebar.filter_changed.connect(self._on_sidebar_filter)
+        self.sidebar.account_clicked.connect(self._open_account_dialog)
         self.sidebar.settings_clicked.connect(self._open_settings)
         self.sidebar.update_clicked.connect(lambda: self._open_update_dialog(force_check=True))
         self.sidebar.create_folder_clicked.connect(lambda: self._open_create_folder())
@@ -1017,18 +1018,78 @@ class MainWindow(QMainWindow):
                     folders=self._get_game_folders(sel.id),
                 )
 
-    # ---------- Cloud Auto-Sync (Local Folder + Supabase) ----------
+    # ---------- Nexus Account & Cloud Auto-Sync ----------
+    def _refresh_sidebar_account(self, status_override: str = "") -> None:
+        from ..supabase_sync import load_profile_from_db, load_session_from_db
+        from .dialogs.account_dialog import format_sync_time
+
+        sess = load_session_from_db(self.db)
+        if sess is None:
+            self.sidebar.update_account_ui(signed_in=False, status_text=status_override)
+            return
+        prof = load_profile_from_db(self.db)
+        if status_override:
+            st = status_override
+        elif prof.last_synced_at:
+            st = f"● Đã đồng bộ • {format_sync_time(prof.last_synced_at)}"
+        else:
+            st = "● Đã đồng bộ"
+        self.sidebar.update_account_ui(
+            signed_in=True,
+            display_name=prof.display_name,
+            email=prof.email,
+            avatar_color=prof.avatar_color,
+            status_text=st,
+        )
+
+    def _open_account_dialog(self) -> None:
+        from .dialogs.account_dialog import AccountDialog
+
+        dlg = AccountDialog(self.db, parent=self)
+        dlg.account_changed.connect(self._refresh_sidebar_account)
+        dlg.library_changed.connect(lambda: self.reload_library(schedule_sync=False))
+        dlg.exec_()
+        self._refresh_sidebar_account()
+
+    def _auto_sync_account_on_startup(self) -> None:
+        if self._low_ram_mode:
+            return
+        self._start_account_sync_worker()
+
+    def _start_account_sync_worker(self) -> None:
+        from ..supabase_sync import load_session_from_db
+
+        if self._cleaned_up:
+            return
+        if load_session_from_db(self.db) is None:
+            return
+        if not bool(self.db.get_setting("account_auto_sync", True)):
+            return
+        if self._supabase_sync_worker is not None and self._supabase_sync_worker.isRunning():
+            return
+        self._refresh_sidebar_account(status_override="● Đang đồng bộ...")
+        self._supabase_sync_worker = _AccountSyncWorker(self.db)
+        self._supabase_sync_worker.finished_sync.connect(self._on_account_sync_done)
+        self._supabase_sync_worker.start()
+
+    def _on_account_sync_done(self, ok: bool, _msg: str, stats: dict) -> None:
+        self._refresh_sidebar_account(status_override="" if ok else "● Lỗi đồng bộ")
+        if ok and isinstance(stats, dict) and (
+            stats.get("pulled_games", 0) > 0 or stats.get("pulled_folders", 0) > 0
+        ):
+            self.reload_library(schedule_sync=False)
+
     def _schedule_cloud_sync(self) -> None:
+        from ..supabase_sync import load_session_from_db
+
         local_on = bool(self.db.get_setting("cloud_sync_enabled", False)) and bool(
             str(self.db.get_setting("cloud_sync_dir", "")).strip()
         )
-        sb_on = (
-            bool(self.db.get_setting("supabase_auto_sync", False))
-            and bool(str(self.db.get_setting("supabase_url", "")).strip())
-            and bool(str(self.db.get_setting("supabase_key", "")).strip())
-            and bool(str(self.db.get_setting("supabase_user_id", "")).strip())
+        acct_on = (
+            bool(self.db.get_setting("account_auto_sync", True))
+            and load_session_from_db(self.db) is not None
         )
-        if local_on or sb_on:
+        if local_on or acct_on:
             self._cloud_sync_timer.start()
 
     def _flush_cloud_sync(self) -> None:
@@ -1037,18 +1098,7 @@ class MainWindow(QMainWindow):
             if sync_dir:
                 self.cloud_sync.push_sync(self.db, Path(sync_dir))
 
-        sb_url = str(self.db.get_setting("supabase_url", "") or "").strip()
-        sb_key = str(self.db.get_setting("supabase_key", "") or "").strip()
-        sb_uid = str(self.db.get_setting("supabase_user_id", "") or "").strip()
-        if (
-            self.db.get_setting("supabase_auto_sync", False)
-            and sb_url
-            and sb_key
-            and sb_uid
-            and (self._supabase_sync_worker is None or not self._supabase_sync_worker.isRunning())
-        ):
-            self._supabase_sync_worker = _SupabasePushWorker(self.db, sb_url, sb_key)
-            self._supabase_sync_worker.start()
+        self._start_account_sync_worker()
 
     def _refresh_wallpaper(
         self,
@@ -2453,6 +2503,7 @@ class MainWindow(QMainWindow):
         dlg.open_palette_requested.connect(self._open_quick_palette)
         dlg.open_doctor_requested.connect(self._open_library_doctor)
         dlg.perf_settings_changed.connect(lambda: self._apply_performance_settings(trim_now=True))
+        dlg.account_requested.connect(lambda: (self._open_account_dialog(), dlg.refresh_account_summary()))
         dlg.exec_()
         self._apply_performance_settings(trim_now=False)
         self._apply_filter_and_render()

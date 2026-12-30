@@ -141,8 +141,123 @@ class _NavButton(QPushButton):
         self._count_lbl.setText(str(count))
 
 
+def _account_avatar_fg(hex_color: str) -> str:
+    h = (hex_color or "#38BDF8").lstrip("#")
+    if len(h) != 6:
+        return "#0B0F17"
+    try:
+        r, g, b = int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
+        lum = 0.299 * r + 0.587 * g + 0.114 * b
+        return "#08101A" if lum >= 150 else "#F8FAFC"
+    except ValueError:
+        return "#0B0F17"
+
+
+class _AccountCard(QPushButton):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("AccountCard")
+        self.setCursor(Qt.PointingHandCursor)
+        self.setFixedHeight(50)
+        self._signed_in = False
+        self._display_name = ""
+        self._email = ""
+        self._avatar_color = "#38BDF8"
+        self._status_text = ""
+
+        row = QHBoxLayout(self)
+        row.setContentsMargins(9, 0, 10, 0)
+        row.setSpacing(9)
+
+        self._avatar_lbl = QLabel("N")
+        self._avatar_lbl.setFixedSize(32, 32)
+        self._avatar_lbl.setAlignment(Qt.AlignCenter)
+        self._avatar_lbl.setAttribute(Qt.WA_TransparentForMouseEvents)
+        row.addWidget(self._avatar_lbl)
+
+        text_col = QVBoxLayout()
+        text_col.setContentsMargins(0, 0, 0, 0)
+        text_col.setSpacing(1)
+        self._name_lbl = QLabel("Đăng nhập Nexus")
+        self._name_lbl.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self._sub_lbl = QLabel("Chế độ Khách • Offline")
+        self._sub_lbl.setAttribute(Qt.WA_TransparentForMouseEvents)
+        text_col.addWidget(self._name_lbl)
+        text_col.addWidget(self._sub_lbl)
+        row.addLayout(text_col, 1)
+
+        self._chev_lbl = QLabel("›")
+        self._chev_lbl.setAttribute(Qt.WA_TransparentForMouseEvents)
+        row.addWidget(self._chev_lbl)
+        self.refresh_theme()
+
+    def set_account_state(
+        self,
+        signed_in: bool,
+        display_name: str = "",
+        email: str = "",
+        avatar_color: str = "#38BDF8",
+        status_text: str = "",
+    ) -> None:
+        self._signed_in = bool(signed_in)
+        self._display_name = (display_name or "").strip()
+        self._email = (email or "").strip()
+        self._avatar_color = (avatar_color or "#38BDF8").strip()
+        self._status_text = (status_text or "").strip()
+        if self._signed_in:
+            shown = self._display_name or (self._email.split("@", 1)[0] if "@" in self._email else "Game thủ")
+            self._name_lbl.setText(shown)
+            self._avatar_lbl.setText((shown[:1] or "N").upper())
+            self._sub_lbl.setText(self._status_text or "● Đã đồng bộ")
+            tip = f"{shown} ({self._email})" if self._email else shown
+            self.setToolTip(f"Tài khoản: {tip} — bấm để xem hồ sơ & đồng bộ")
+        else:
+            self._name_lbl.setText("Đăng nhập Nexus")
+            self._avatar_lbl.setText("N")
+            self._sub_lbl.setText(self._status_text or "Chế độ Khách • Offline")
+            self.setToolTip("Đăng nhập hoặc đăng ký tài khoản Nexus để đồng bộ thư viện")
+        self.refresh_theme()
+
+    def refresh_theme(self) -> None:
+        theme = get_current_theme()
+        self.setStyleSheet(
+            f"QPushButton#AccountCard {{ background-color: {theme['card']}; "
+            f"border: 1px solid {theme['border']}; border-radius: 10px; text-align: left; }}"
+            f"QPushButton#AccountCard:hover {{ background-color: {theme['card_hover']}; "
+            f"border-color: {theme['accent']}; }}"
+        )
+        if self._signed_in:
+            fg = _account_avatar_fg(self._avatar_color)
+            self._avatar_lbl.setStyleSheet(
+                f"background-color: {self._avatar_color}; color: {fg}; "
+                "border-radius: 16px; font-size: 13px; font-weight: 800;"
+            )
+            self._name_lbl.setStyleSheet(
+                f"background: transparent; color: {theme['text_primary']}; font-size: 12px; font-weight: 700;"
+            )
+            sub_col = "#34D399" if "đồng bộ" in self._sub_lbl.text().lower() else theme["accent"]
+            self._sub_lbl.setStyleSheet(
+                f"background: transparent; color: {sub_col}; font-size: 10px; font-weight: 600;"
+            )
+        else:
+            self._avatar_lbl.setStyleSheet(
+                f"background-color: {theme['bg']}; color: {theme['text_muted']}; "
+                f"border: 1px solid {theme['border']}; border-radius: 16px; font-size: 13px; font-weight: 800;"
+            )
+            self._name_lbl.setStyleSheet(
+                f"background: transparent; color: {theme['text_primary']}; font-size: 12px; font-weight: 700;"
+            )
+            self._sub_lbl.setStyleSheet(
+                f"background: transparent; color: {theme['text_muted']}; font-size: 10px; font-weight: 500;"
+            )
+        self._chev_lbl.setStyleSheet(
+            f"background: transparent; color: {theme['text_muted']}; font-size: 16px; font-weight: 600;"
+        )
+
+
 class Sidebar(QWidget):
     filter_changed = pyqtSignal(str, object)  # kind ('collection'|'folder'|'platform'|'tag'), value
+    account_clicked = pyqtSignal()
     settings_clicked = pyqtSignal()
     update_clicked = pyqtSignal()
     create_folder_clicked = pyqtSignal()
@@ -202,6 +317,11 @@ class Sidebar(QWidget):
         brand_row.addLayout(brand_text)
         brand_row.addStretch()
         root.addLayout(brand_row)
+
+        # Compact Account Profile Card (opens AccountDialog)
+        self._account_card = _AccountCard()
+        self._account_card.clicked.connect(self.account_clicked.emit)
+        root.addWidget(self._account_card)
 
         # Scrollable nav area
         scroll = QScrollArea()
@@ -700,8 +820,25 @@ class Sidebar(QWidget):
             self._btn_update.setToolTip(f"Phiên bản hiện tại v{APP_VERSION} — bấm để kiểm tra bản mới")
         self._sync_update_style()
 
+    def update_account_ui(
+        self,
+        signed_in: bool,
+        display_name: str = "",
+        email: str = "",
+        avatar_color: str = "#38BDF8",
+        status_text: str = "",
+    ) -> None:
+        self._account_card.set_account_state(
+            signed_in=signed_in,
+            display_name=display_name,
+            email=email,
+            avatar_color=avatar_color,
+            status_text=status_text,
+        )
+
     def refresh_theme(self) -> None:
         theme = get_current_theme()
+        self._account_card.refresh_theme()
         self._set_icon_lbl.setStyleSheet(f"background: transparent; font-size: 14px; color: {theme['accent']};")
         self._set_txt_lbl.setStyleSheet(
             f"background: transparent; font-size: 13px; font-weight: 600; color: {theme['text_primary']};"

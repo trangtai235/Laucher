@@ -359,19 +359,58 @@ def main():
     doc_st.grab().save(str(OUT_DIR / "ui_v010_doctor_storage.png"))
     doc_st.close()
 
-    # v0.1.1 Settings -> Thư viện & Cloud (Supabase Cloud Sync card)
-    db.set_setting("supabase_url", "https://example-project.supabase.co")
-    db.set_setting("supabase_key", "sb_publishable_demo_preview")
-    sd_sb = SettingsDialog(db, initial_tab=2, parent=win)
-    sd_sb.show()
+    # v0.2.0 Nexus Accounts UI: Login, Register, Gamer Profile, Sidebar Signed-In Card, Clean Settings Cloud Tab
+    import time
+    from nexus.supabase_sync import SupabaseSession, save_session_to_db
+    from nexus.ui.dialogs.account_dialog import AccountDialog
+
+    acc_login = AccountDialog(db, initial_mode="login", parent=win)
+    acc_login.show()
     pump(app, 12)
-    sd_sb.grab().save(str(OUT_DIR / "ui_v011_settings_supabase.png"))
-    sd_sb.close()
+    acc_login.grab().save(str(OUT_DIR / "ui_v020_account_login.png"))
+    acc_login.close()
+
+    acc_reg = AccountDialog(db, initial_mode="register", parent=win)
+    acc_reg.show()
+    pump(app, 12)
+    acc_reg.grab().save(str(OUT_DIR / "ui_v020_account_register.png"))
+    acc_reg.close()
+
+    save_session_to_db(
+        db,
+        SupabaseSession(
+            access_token="demo_tok",
+            refresh_token="demo_ref",
+            expires_at=int(time.time()) + 3600,
+            user_id="demo-uid-1",
+            email="tai.gamer@nexus.vn",
+        ),
+    )
+    db.set_setting("account_display_name", "TaiGamer")
+    db.set_setting("account_avatar_color", "#38BDF8")
+    db.set_setting("account_bio", "GTA V • VALORANT • RPG")
+    db.set_setting("supabase_last_sync", datetime.now().isoformat(timespec="seconds"))
+
+    acc_prof = AccountDialog(db, parent=win)
+    acc_prof.show()
+    pump(app, 12)
+    acc_prof.grab().save(str(OUT_DIR / "ui_v020_account_profile.png"))
+    acc_prof.close()
+
+    win._refresh_sidebar_account()
+    pump(app, 12)
+    win.grab().save(str(OUT_DIR / "ui_v020_main_signed_in.png"))
+
+    sd_clean = SettingsDialog(db, initial_tab=2, parent=win)
+    sd_clean.show()
+    pump(app, 12)
+    sd_clean.grab().save(str(OUT_DIR / "ui_v020_settings_clean_cloud.png"))
+    sd_clean.close()
 
     win._force_quit = True
     win._cleanup_resources()
     tmp_data.cleanup()
-    print("Rendered v0.1.1 screenshots to:", OUT_DIR)
+    print("Rendered v0.2.0 screenshots to:", OUT_DIR)
 
 
 if __name__ == "__main__":

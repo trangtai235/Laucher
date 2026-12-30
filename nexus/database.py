@@ -13,6 +13,7 @@ _SENSITIVE_SETTING_KEYS = {
     "supabase_refresh_token",
     "supabase_expires_at",
     "supabase_key",
+    "supabase_url",
 }
 
 
@@ -1082,6 +1083,62 @@ class GameDatabase:
             }
             for r in rows
         ]
+
+    def list_all_play_sessions(self, limit: int = 500) -> list[dict[str, Any]]:
+        rows = self._conn.execute(
+            """
+            SELECT
+                s.id,
+                s.game_id,
+                s.started_at,
+                s.ended_at,
+                s.duration_seconds,
+                g.title,
+                g.platform,
+                g.external_id
+            FROM play_sessions s
+            JOIN games g ON g.id = s.game_id
+            ORDER BY s.started_at DESC, s.id DESC
+            LIMIT ?
+            """,
+            (int(max(1, limit)),),
+        ).fetchall()
+        return [
+            {
+                "id": int(r["id"]),
+                "game_id": int(r["game_id"]),
+                "started_at": str(r["started_at"] or ""),
+                "ended_at": str(r["ended_at"] or ""),
+                "duration_seconds": int(r["duration_seconds"] or 0),
+                "title": str(r["title"] or ""),
+                "platform": str(r["platform"] or "pc"),
+                "external_id": str(r["external_id"] or ""),
+            }
+            for r in rows
+        ]
+
+    def import_play_session_if_missing(
+        self, game_id: int, started_at: str, ended_at: str, duration_seconds: int
+    ) -> bool:
+        norm_start = str(started_at or "").strip()[:19]
+        if not norm_start:
+            return False
+        existing = self._conn.execute(
+            "SELECT 1 FROM play_sessions WHERE game_id=? AND substr(started_at, 1, 19)=? LIMIT 1",
+            (int(game_id), norm_start),
+        ).fetchone()
+        if existing:
+            return False
+        norm_end = str(ended_at or "").strip()[:19] or norm_start
+        with self._conn:
+            self._conn.execute(
+                """
+                INSERT INTO play_sessions (game_id, started_at, ended_at, duration_seconds)
+                VALUES (?, ?, ?, ?)
+                """,
+                (int(game_id), norm_start, norm_end, max(0, int(duration_seconds or 0))),
+            )
+        return True
 
     def delete_play_session(self, session_id: int) -> bool:
         row = self._conn.execute(

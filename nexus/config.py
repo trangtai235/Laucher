@@ -32,6 +32,23 @@ ICONS_DIR = DATA_DIR / "icons"
 ASSETS_DIR = DATA_DIR / "assets"
 LOGS_DIR = DATA_DIR / "logs"
 
+SUPABASE_DEFAULT_URL = os.environ.get(
+    "NEXUS_SUPABASE_URL", "https://squiwejpnrmbdjnjmepa.supabase.co"
+).strip()
+SUPABASE_DEFAULT_PUBLISHABLE_KEY = os.environ.get(
+    "NEXUS_SUPABASE_KEY", "sb_publishable_cQi4Ymrad0SD1o_pt9DkrA_w_ExSiar"
+).strip()
+ACCOUNT_AVATAR_COLORS = [
+    "#38BDF8",
+    "#818CF8",
+    "#A78BFA",
+    "#F43F5E",
+    "#F59E0B",
+    "#10B981",
+    "#EC4899",
+    "#06B6D4",
+]
+
 PLATFORMS = {
     "steam": {
         "label": "Steam",
@@ -200,6 +217,10 @@ DEFAULT_SETTINGS = {
     "last_section_kind": "collection",
     "last_section_value": "all",
     "play_reminder_minutes": 0,
+    "account_display_name": "",
+    "account_avatar_color": "#38BDF8",
+    "account_bio": "",
+    "account_auto_sync": True,
     "supabase_url": "",
     "supabase_key": "",
     "supabase_email": "",

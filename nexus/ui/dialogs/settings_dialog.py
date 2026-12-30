@@ -1,11 +1,9 @@
-import webbrowser
 from pathlib import Path
 from typing import Optional
 
 import psutil
 from PyQt5.QtCore import Qt, QThread, pyqtSignal
 from PyQt5.QtWidgets import (
-    QApplication,
     QCheckBox,
     QComboBox,
     QDialog,
@@ -33,13 +31,7 @@ from ...game_mode import get_process_memory_mb, trim_process_memory
 from ...hotkey import HOTKEY_PRESETS
 from ...icon_extractor import is_valid_image_file
 from ...pixmap_cache import get_pixmap_cache
-from ...supabase_sync import (
-    SUPABASE_SCHEMA_SQL,
-    SupabaseSyncClient,
-    get_sql_editor_url,
-    load_session_from_db,
-    save_session_to_db,
-)
+from ...supabase_sync import load_profile_from_db, load_session_from_db
 from ...utils import (
     create_desktop_shortcut,
     ensure_app_icons,
@@ -47,6 +39,7 @@ from ...utils import (
     set_windows_startup,
 )
 from ..theme import get_all_themes, get_current_theme_name
+from .account_dialog import format_sync_time
 
 
 class _BatchArtworkWorker(QThread):
@@ -90,51 +83,6 @@ class _BatchArtworkWorker(QThread):
         self.done.emit(updated)
 
 
-class _SupabaseTaskWorker(QThread):
-    done = pyqtSignal(str, bool, str, object)  # action, ok, message, payload
-
-    def __init__(self, action: str, db: GameDatabase, url: str, key: str, email: str = "", password: str = ""):
-        super().__init__()
-        self._action = action
-        self._db = db
-        self._url = url
-        self._key = key
-        self._email = email
-        self._password = password
-
-    def run(self):
-        client = SupabaseSyncClient(self._url, self._key)
-        try:
-            if self._action == "test":
-                sess = load_session_from_db(self._db)
-                ok, msg, info = client.test_connection(sess.access_token if sess else "")
-                self.done.emit(self._action, ok, msg, info)
-            elif self._action == "signin":
-                ok, msg, sess = client.sign_in(self._email, self._password)
-                if ok and sess is not None:
-                    save_session_to_db(self._db, sess)
-                self.done.emit(self._action, ok, msg, sess)
-            elif self._action == "signup":
-                ok, msg, sess = client.sign_up(self._email, self._password)
-                if ok and sess is not None:
-                    save_session_to_db(self._db, sess)
-                self.done.emit(self._action, ok, msg, sess)
-            elif self._action == "signout":
-                sess = load_session_from_db(self._db)
-                if sess and sess.access_token:
-                    client.sign_out(sess.access_token)
-                save_session_to_db(self._db, None)
-                self.done.emit(self._action, True, "Đã đăng xuất khỏi Supabase.", None)
-            elif self._action == "push":
-                ok, msg = client.push_library(self._db, app_version=APP_VERSION)
-                self.done.emit(self._action, ok, msg, None)
-            elif self._action == "pull":
-                ok, msg = client.pull_library(self._db)
-                self.done.emit(self._action, ok, msg, None)
-        except Exception as exc:
-            self.done.emit(self._action, False, str(exc), None)
-
-
 class SettingsDialog(QDialog):
     library_changed = pyqtSignal()
     theme_changed = pyqtSignal(str)
@@ -144,13 +92,13 @@ class SettingsDialog(QDialog):
     open_palette_requested = pyqtSignal()
     open_doctor_requested = pyqtSignal()
     perf_settings_changed = pyqtSignal()
+    account_requested = pyqtSignal()
 
     def __init__(self, db: GameDatabase, initial_tab: int = 0, update_result=None, parent=None):
         super().__init__(parent)
         self.db = db
         self._update_result = update_result
         self._art_worker: Optional[_BatchArtworkWorker] = None
-        self._sb_worker: Optional[_SupabaseTaskWorker] = None
         self._cloud_mgr = CloudSyncManager()
 
         self.setWindowTitle(f"Cài đặt — Nexus Game Launcher v{APP_VERSION}")
@@ -466,121 +414,30 @@ class SettingsDialog(QDialog):
         lay.setContentsMargins(14, 14, 14, 14)
         lay.setSpacing(12)
 
-        # Supabase Cloud Sync Card (Postgres + Auth + RLS)
-        sb_card, sbl = self._card("ĐỒNG BỘ CLOUD QUA SUPABASE (POSTGRES + AUTH + RLS)")
-        sb_desc = QLabel(
-            "Đồng bộ thư viện game, thư mục, ghi chú & giờ chơi an toàn qua tài khoản Supabase "
-            "(dữ liệu mỗi người dùng được khóa riêng bằng Row Level Security, 0 thư viện ngoài)."
-        )
-        sb_desc.setWordWrap(True)
-        sb_desc.setStyleSheet("font-size: 12px; color: #A8B3CF;")
-        sbl.addWidget(sb_desc)
+        # Sleek 1-row Nexus Account Summary Card
+        acct_card, al = self._card("TÀI KHOẢN NEXUS")
+        acct_row = QHBoxLayout()
+        acct_row.setSpacing(12)
+        acct_info = QVBoxLayout()
+        acct_info.setSpacing(2)
+        self._acct_summary_lbl = QLabel()
+        self._acct_summary_lbl.setStyleSheet("font-size: 13px; font-weight: 700; color: #F8FAFC;")
+        self._acct_sub_lbl = QLabel()
+        self._acct_sub_lbl.setWordWrap(True)
+        self._acct_sub_lbl.setStyleSheet("font-size: 12px; color: #94A3B8;")
+        acct_info.addWidget(self._acct_summary_lbl)
+        acct_info.addWidget(self._acct_sub_lbl)
+        acct_row.addLayout(acct_info, 1)
 
-        url_row = QHBoxLayout()
-        u_lbl = QLabel("Project URL:")
-        u_lbl.setFixedWidth(96)
-        self.sb_url_edit = QLineEdit(str(self.db.get_setting("supabase_url", "") or ""))
-        self.sb_url_edit.setPlaceholderText("https://<project-ref>.supabase.co")
-        url_row.addWidget(u_lbl)
-        url_row.addWidget(self.sb_url_edit, 1)
-        sbl.addLayout(url_row)
-
-        key_row = QHBoxLayout()
-        k_lbl = QLabel("Publishable Key:")
-        k_lbl.setFixedWidth(96)
-        self.sb_key_edit = QLineEdit(str(self.db.get_setting("supabase_key", "") or ""))
-        self.sb_key_edit.setPlaceholderText("sb_publishable_...")
-        self.sb_key_edit.setEchoMode(QLineEdit.Password)
-        self._btn_sb_reveal = QPushButton("Hiện")
-        self._btn_sb_reveal.setCheckable(True)
-        self._btn_sb_reveal.setFixedWidth(60)
-        self._btn_sb_reveal.toggled.connect(self._toggle_sb_key_echo)
-        key_row.addWidget(k_lbl)
-        key_row.addWidget(self.sb_key_edit, 1)
-        key_row.addWidget(self._btn_sb_reveal)
-        sbl.addLayout(key_row)
-
-        cfg_btns = QHBoxLayout()
-        cfg_btns.setSpacing(6)
-        self._btn_sb_test = QPushButton("Kiểm tra kết nối")
-        self._btn_sb_test.setObjectName("SecondaryButton")
-        self._btn_sb_test.setCursor(Qt.PointingHandCursor)
-        self._btn_sb_test.clicked.connect(lambda: self._run_sb_task("test"))
-        btn_copy_sql = QPushButton("Sao chép SQL tạo bảng")
-        btn_copy_sql.setObjectName("ChipButton")
-        btn_copy_sql.setCursor(Qt.PointingHandCursor)
-        btn_copy_sql.clicked.connect(self._copy_supabase_sql)
-        btn_open_sql = QPushButton("Mở SQL Editor")
-        btn_open_sql.setObjectName("ChipButton")
-        btn_open_sql.setCursor(Qt.PointingHandCursor)
-        btn_open_sql.clicked.connect(lambda: webbrowser.open(get_sql_editor_url(self.sb_url_edit.text().strip())))
-        cfg_btns.addWidget(self._btn_sb_test)
-        cfg_btns.addWidget(btn_copy_sql)
-        cfg_btns.addWidget(btn_open_sql)
-        cfg_btns.addStretch()
-        sbl.addLayout(cfg_btns)
-
-        # Auth form (signed-out)
-        self._sb_auth_form = QWidget()
-        af_lay = QHBoxLayout(self._sb_auth_form)
-        af_lay.setContentsMargins(0, 2, 0, 0)
-        af_lay.setSpacing(6)
-        self.sb_email_edit = QLineEdit(str(self.db.get_setting("supabase_email", "") or ""))
-        self.sb_email_edit.setPlaceholderText("Email tài khoản...")
-        self.sb_pass_edit = QLineEdit()
-        self.sb_pass_edit.setPlaceholderText("Mật khẩu (≥ 6 ký tự)...")
-        self.sb_pass_edit.setEchoMode(QLineEdit.Password)
-        self._btn_sb_signin = QPushButton("Đăng nhập")
-        self._btn_sb_signin.setObjectName("AccentButton")
-        self._btn_sb_signin.setCursor(Qt.PointingHandCursor)
-        self._btn_sb_signin.clicked.connect(lambda: self._run_sb_task("signin"))
-        self._btn_sb_signup = QPushButton("Đăng ký")
-        self._btn_sb_signup.setObjectName("SecondaryButton")
-        self._btn_sb_signup.setCursor(Qt.PointingHandCursor)
-        self._btn_sb_signup.clicked.connect(lambda: self._run_sb_task("signup"))
-        af_lay.addWidget(self.sb_email_edit, 1)
-        af_lay.addWidget(self.sb_pass_edit, 1)
-        af_lay.addWidget(self._btn_sb_signin)
-        af_lay.addWidget(self._btn_sb_signup)
-        sbl.addWidget(self._sb_auth_form)
-
-        # Signed-in bar
-        self._sb_signed_in_bar = QWidget()
-        si_lay = QHBoxLayout(self._sb_signed_in_bar)
-        si_lay.setContentsMargins(0, 2, 0, 0)
-        si_lay.setSpacing(8)
-        self._sb_user_lbl = QLabel("")
-        self._sb_user_lbl.setStyleSheet("font-size: 12px; font-weight: 700; color: #34D399;")
-        self._btn_sb_signout = QPushButton("Đăng xuất")
-        self._btn_sb_signout.setObjectName("DangerButton")
-        self._btn_sb_signout.setCursor(Qt.PointingHandCursor)
-        self._btn_sb_signout.clicked.connect(lambda: self._run_sb_task("signout"))
-        si_lay.addWidget(self._sb_user_lbl, 1)
-        si_lay.addWidget(self._btn_sb_signout)
-        sbl.addWidget(self._sb_signed_in_bar)
-
-        self.chk_sb_auto = QCheckBox("Tự động đồng bộ lên Supabase khi thư viện thay đổi")
-        self.chk_sb_auto.setChecked(bool(self.db.get_setting("supabase_auto_sync", False)))
-        sbl.addWidget(self.chk_sb_auto)
-
-        sb_act_row = QHBoxLayout()
-        self._sb_status_lbl = QLabel("")
-        self._sb_status_lbl.setWordWrap(True)
-        self._sb_status_lbl.setStyleSheet("font-size: 11px; color: #7A88A8;")
-        self._btn_sb_push = QPushButton("Đẩy lên Supabase")
-        self._btn_sb_push.setObjectName("PlayButton")
-        self._btn_sb_push.setCursor(Qt.PointingHandCursor)
-        self._btn_sb_push.clicked.connect(lambda: self._run_sb_task("push"))
-        self._btn_sb_pull = QPushButton("Tải từ Supabase")
-        self._btn_sb_pull.setObjectName("SecondaryButton")
-        self._btn_sb_pull.setCursor(Qt.PointingHandCursor)
-        self._btn_sb_pull.clicked.connect(lambda: self._run_sb_task("pull"))
-        sb_act_row.addWidget(self._sb_status_lbl, 1)
-        sb_act_row.addWidget(self._btn_sb_push)
-        sb_act_row.addWidget(self._btn_sb_pull)
-        sbl.addLayout(sb_act_row)
-        self._refresh_sb_auth_ui()
-        lay.addWidget(sb_card)
+        self._btn_manage_account = QPushButton("Đăng nhập / Đăng ký")
+        self._btn_manage_account.setObjectName("AccentButton")
+        self._btn_manage_account.setCursor(Qt.PointingHandCursor)
+        self._btn_manage_account.setFixedHeight(34)
+        self._btn_manage_account.clicked.connect(self.account_requested.emit)
+        acct_row.addWidget(self._btn_manage_account)
+        al.addLayout(acct_row)
+        self.refresh_account_summary()
+        lay.addWidget(acct_card)
 
         # Cloud Sync Card
         cs_card, csl = self._card("ĐỒNG BỘ ĐÁM MÂY QUA THƯ MỤC (ONEDRIVE / GOOGLE DRIVE / DROPBOX)")
@@ -692,72 +549,26 @@ class SettingsDialog(QDialog):
         return scroll
 
     # ---------- Helpers ----------
-    def _toggle_sb_key_echo(self, shown: bool) -> None:
-        self.sb_key_edit.setEchoMode(QLineEdit.Normal if shown else QLineEdit.Password)
-        self._btn_sb_reveal.setText("Ẩn" if shown else "Hiện")
-
-    def _copy_supabase_sql(self) -> None:
-        cb = QApplication.clipboard()
-        if cb is not None:
-            cb.setText(SUPABASE_SCHEMA_SQL)
-        self._sb_status_lbl.setStyleSheet("font-size: 11px; color: #34D399;")
-        self._sb_status_lbl.setText("Đã sao chép SQL! Dán vào SQL Editor trên Supabase rồi bấm Run (chạy 1 lần).")
-
-    def _refresh_sb_auth_ui(self) -> None:
-        sess = load_session_from_db(self.db)
-        signed_in = sess is not None
-        self._sb_auth_form.setVisible(not signed_in)
-        self._sb_signed_in_bar.setVisible(signed_in)
-        self._btn_sb_push.setEnabled(signed_in)
-        self._btn_sb_pull.setEnabled(signed_in)
-        if signed_in and sess is not None:
-            self._sb_user_lbl.setText(f"✓ Đã đăng nhập: {sess.email or sess.user_id[:8]}")
-            last = str(self.db.get_setting("supabase_last_sync", "") or "")
-            if last and not self._sb_status_lbl.text():
-                self._sb_status_lbl.setText(f"Lần đồng bộ cuối: {last}")
-        elif not self._sb_status_lbl.text():
-            self._sb_status_lbl.setText("Đăng nhập hoặc đăng ký tài khoản để bắt đầu đồng bộ.")
-
-    def _set_sb_busy(self, busy: bool) -> None:
-        for b in (
-            self._btn_sb_test,
-            self._btn_sb_signin,
-            self._btn_sb_signup,
-            self._btn_sb_signout,
-            self._btn_sb_push,
-            self._btn_sb_pull,
-        ):
-            b.setEnabled(not busy)
-
-    def _run_sb_task(self, action: str) -> None:
-        if self._sb_worker is not None and self._sb_worker.isRunning():
+    def refresh_account_summary(self) -> None:
+        if not hasattr(self, "_acct_summary_lbl"):
             return
-        url = self.sb_url_edit.text().strip()
-        key = self.sb_key_edit.text().strip()
-        self.db.set_setting("supabase_url", url)
-        self.db.set_setting("supabase_key", key)
-        self.db.set_setting("supabase_auto_sync", self.chk_sb_auto.isChecked())
-        email = self.sb_email_edit.text().strip()
-        password = self.sb_pass_edit.text()
+        sess = load_session_from_db(self.db)
+        if sess is not None:
+            prof = load_profile_from_db(self.db)
+            self._acct_summary_lbl.setText(f"Đã đăng nhập: {prof.display_name}")
+            self._acct_summary_lbl.setStyleSheet("font-size: 13px; font-weight: 700; color: #34D399;")
+            last_txt = format_sync_time(prof.last_synced_at)
+            sub_parts = [p for p in (prof.email, f"Đồng bộ: {last_txt}") if p]
+            self._acct_sub_lbl.setText("  •  ".join(sub_parts))
+            self._btn_manage_account.setText("Quản lý tài khoản...")
+        else:
+            self._acct_summary_lbl.setText("Chưa đăng nhập (Chế độ Khách)")
+            self._acct_summary_lbl.setStyleSheet("font-size: 13px; font-weight: 700; color: #F8FAFC;")
+            self._acct_sub_lbl.setText(
+                "Đăng nhập để lưu hồ sơ game thủ & đồng bộ thư viện tự động qua mọi máy tính."
+            )
+            self._btn_manage_account.setText("Đăng nhập / Đăng ký")
 
-        self._set_sb_busy(True)
-        self._sb_status_lbl.setStyleSheet("font-size: 11px; color: #38BDF8;")
-        self._sb_status_lbl.setText("Đang kết nối Supabase...")
-        self._sb_worker = _SupabaseTaskWorker(action, self.db, url, key, email=email, password=password)
-        self._sb_worker.done.connect(self._on_sb_task_done)
-        self._sb_worker.start()
-
-    def _on_sb_task_done(self, action: str, ok: bool, msg: str, _payload) -> None:
-        self._set_sb_busy(False)
-        self._sb_status_lbl.setStyleSheet(
-            f"font-size: 11px; color: {'#34D399' if ok else '#FCA5A5'};"
-        )
-        self._sb_status_lbl.setText(msg)
-        if action in ("signin", "signup") and ok:
-            self.sb_pass_edit.clear()
-        if action == "pull" and ok:
-            self.library_changed.emit()
-        self._refresh_sb_auth_ui()
     def _refresh_cache_label(self) -> None:
         st = get_pixmap_cache().stats()
         self._cache_lbl.setText(
@@ -925,9 +736,6 @@ class SettingsDialog(QDialog):
         self.db.set_setting("cloud_sync_dir", self.cloud_dir_edit.text().strip())
         self.db.set_setting("cloud_sync_enabled", self.chk_cloud_auto.isChecked())
         self.db.set_setting("auto_backup_saves", self.chk_auto_save_backup.isChecked())
-        self.db.set_setting("supabase_url", self.sb_url_edit.text().strip())
-        self.db.set_setting("supabase_key", self.sb_key_edit.text().strip())
-        self.db.set_setting("supabase_auto_sync", self.chk_sb_auto.isChecked())
 
         want_startup = self.chk_startup.isChecked()
         if want_startup != is_windows_startup_enabled():
@@ -937,15 +745,3 @@ class SettingsDialog(QDialog):
             else:
                 self.db.set_setting("start_with_windows", want_startup)
         self.accept()
-
-    def _stop_sb_worker(self) -> None:
-        if self._sb_worker is not None and self._sb_worker.isRunning():
-            self._sb_worker.wait(1500)
-
-    def reject(self) -> None:
-        self._stop_sb_worker()
-        super().reject()
-
-    def closeEvent(self, event) -> None:
-        self._stop_sb_worker()
-        super().closeEvent(event)
