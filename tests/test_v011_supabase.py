@@ -15,7 +15,6 @@ from PyQt5.QtWidgets import QApplication
 from nexus.config import SUPABASE_DEFAULT_PUBLISHABLE_KEY, SUPABASE_DEFAULT_URL
 from nexus.database import GameDatabase
 from nexus.supabase_sync import (
-    SUPABASE_SCHEMA_SQL,
     SUPABASE_TABLES,
     SupabaseSession,
     SupabaseSyncClient,
@@ -52,13 +51,13 @@ class TestV011Supabase(unittest.TestCase):
         sql_file = Path(__file__).resolve().parent.parent / "supabase" / "schema.sql"
         self.assertTrue(sql_file.is_file())
         file_sql = sql_file.read_text(encoding="utf-8")
-        self.assertEqual(file_sql.strip(), SUPABASE_SCHEMA_SQL.strip())
 
         low = file_sql.lower()
         for tbl in SUPABASE_TABLES:
             self.assertIn(f"create table if not exists public.{tbl}", low)
             self.assertIn(f"alter table public.{tbl} enable row level security", low)
             self.assertIn(f"alter table public.{tbl} force row level security", low)
+        self.assertIn("companion_apps jsonb not null default '[]'::jsonb", low)
         self.assertIn("to authenticated", low)
         self.assertIn("(select auth.uid()) = id", low)
         self.assertIn("(select auth.uid()) = user_id", low)
@@ -68,7 +67,7 @@ class TestV011Supabase(unittest.TestCase):
         self.assertIn("revoke all on table public.profiles, public.user_folders, public.user_games, public.user_play_sessions, public.user_launchers, public.user_devices, public.game_artwork_catalog from anon, public", low)
         self.assertIn("grant select, insert, update, delete on table public.profiles, public.user_folders, public.user_games, public.user_play_sessions, public.user_launchers, public.user_devices, public.game_artwork_catalog to authenticated", low)
         self.assertIn("('nexus-media', 'nexus-media', false", low)
-        self.assertIn("('nexus-saves', 'nexus-saves', false", low)
+        self.assertIn("('nexus-saves', 'nexus-saves', false, 5242880", low)
         self.assertIn("(storage.foldername(name))[1] = (select auth.uid()::text)", low)
         self.assertNotIn("auth.role()", low)
         self.assertNotIn("security definer", low)

@@ -59,6 +59,11 @@ excludes = [
     "unittest",
     "pydoc",
     "doctest",
+    "pdb",
+    "turtle",
+    "xmlrpc",
+    "http.server",
+    "lib2to3",
 ]
 
 a = Analysis(

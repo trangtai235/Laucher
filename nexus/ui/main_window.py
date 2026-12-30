@@ -6,7 +6,7 @@ from typing import Optional
 
 import psutil
 from PyQt5.QtCore import QEvent, QPoint, Qt, QThread, QTimer, pyqtSignal
-from PyQt5.QtGui import QColor, QCursor, QDragEnterEvent, QDropEvent, QIcon, QImage, QKeySequence, QPainter, QPixmap
+from PyQt5.QtGui import QCursor, QDragEnterEvent, QDropEvent, QIcon, QImage, QKeySequence, QPainter, QPixmap
 from PyQt5.QtWidgets import (
     QAction,
     QApplication,
@@ -19,7 +19,6 @@ from PyQt5.QtWidgets import (
     QMenu,
     QMessageBox,
     QPushButton,
-    QScrollArea,
     QShortcut,
     QSizePolicy,
     QStackedWidget,
@@ -1842,6 +1841,9 @@ class MainWindow(QMainWindow):
             QMessageBox.No,
         )
         if ans == QMessageBox.Yes:
+            from ..supabase_sync import record_cloud_tombstone
+
+            record_cloud_tombstone(self.db, "folders", folder.name)
             self.db.delete_folder(folder_id)
             if self._filter.folder_id == folder_id:
                 self._filter.folder_id = None
@@ -2084,6 +2086,9 @@ class MainWindow(QMainWindow):
             QMessageBox.No,
         )
         if ans == QMessageBox.Yes:
+            from ..supabase_sync import compute_launcher_key, record_cloud_tombstone
+
+            record_cloud_tombstone(self.db, "launchers", compute_launcher_key(app))
             self.db.delete_launcher(launcher_id)
             self.reload_library()
             self.show_toast(f"Đã xóa '{app.name}'", "info")
@@ -2398,6 +2403,9 @@ class MainWindow(QMainWindow):
             QMessageBox.No,
         )
         if ans == QMessageBox.Yes:
+            from ..supabase_sync import compute_game_key, record_cloud_tombstone
+
+            record_cloud_tombstone(self.db, "games", compute_game_key(g))
             self.db.delete_game(game_id)
             if self._selected_game_id == game_id:
                 self._selected_game_id = None

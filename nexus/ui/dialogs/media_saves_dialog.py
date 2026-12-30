@@ -2,7 +2,7 @@ from pathlib import Path
 from typing import Optional
 
 from PyQt5.QtCore import Qt, QThread, pyqtSignal
-from PyQt5.QtGui import QIcon, QPixmap
+from PyQt5.QtGui import QIcon
 from PyQt5.QtWidgets import (
     QDialog,
     QFileDialog,
@@ -64,6 +64,9 @@ class _CloudSaveWorker(QThread):
                 dest = self._dest_dir or (get_save_backups_dir() / f"game_{self._game.id}")
                 ok, msg, out_p = client.download_game_save_zip(self._db, self._game, dest)
                 self.done.emit("download", ok, msg, str(out_p) if out_p else None)
+            elif self._action == "delete":
+                ok, msg = client.delete_game_save_zip(self._db, self._game)
+                self.done.emit("delete", ok, msg, None)
         except Exception as exc:
             self.done.emit(self._action, False, str(exc), None)
         finally:
@@ -173,13 +176,18 @@ class GameExtrasDialog(QDialog):
             cl.addLayout(sug_row)
 
         act = QHBoxLayout()
+        act.setSpacing(8)
         btn_backup = QPushButton("Sao lưu ngay")
         btn_backup.setObjectName("PlayButton")
         btn_backup.setCursor(Qt.PointingHandCursor)
+        btn_backup.setFixedHeight(36)
+        btn_backup.setStyleSheet("padding: 4px 16px; font-size: 13px;")
         btn_backup.clicked.connect(self._backup_now)
         btn_open_bak = QPushButton("Mở thư mục Backup")
         btn_open_bak.setObjectName("SecondaryButton")
         btn_open_bak.setCursor(Qt.PointingHandCursor)
+        btn_open_bak.setFixedHeight(36)
+        btn_open_bak.setStyleSheet("padding: 4px 14px; font-size: 12px;")
         btn_open_bak.clicked.connect(self._open_backup_folder)
         act.addWidget(btn_backup)
         act.addWidget(btn_open_bak)
@@ -187,32 +195,50 @@ class GameExtrasDialog(QDialog):
         cl.addLayout(act)
 
         cloud_row = QHBoxLayout()
-        cloud_row.setSpacing(6)
+        cloud_row.setContentsMargins(0, 6, 0, 2)
+        cloud_row.setSpacing(8)
         signed_in = load_session_from_db(self.db) is not None
         self._btn_cloud_push = QPushButton("Đẩy Save lên Cloud")
         self._btn_cloud_push.setObjectName("AccentButton")
         self._btn_cloud_push.setCursor(Qt.PointingHandCursor)
+        self._btn_cloud_push.setFixedHeight(34)
+        self._btn_cloud_push.setStyleSheet("padding: 4px 13px; font-size: 12px;")
         self._btn_cloud_push.setEnabled(signed_in)
         self._btn_cloud_push.clicked.connect(self._cloud_upload_save)
         self._btn_cloud_pull = QPushButton("Tải Save từ Cloud")
         self._btn_cloud_pull.setObjectName("SecondaryButton")
         self._btn_cloud_pull.setCursor(Qt.PointingHandCursor)
+        self._btn_cloud_pull.setFixedHeight(34)
+        self._btn_cloud_pull.setStyleSheet("padding: 4px 13px; font-size: 12px;")
         self._btn_cloud_pull.setEnabled(signed_in)
         self._btn_cloud_pull.clicked.connect(self._cloud_download_save)
+        self._btn_cloud_del = QPushButton("Xóa Save Cloud")
+        self._btn_cloud_del.setObjectName("DangerButton")
+        self._btn_cloud_del.setCursor(Qt.PointingHandCursor)
+        self._btn_cloud_del.setFixedHeight(34)
+        self._btn_cloud_del.setStyleSheet("padding: 4px 13px; font-size: 12px;")
+        self._btn_cloud_del.setEnabled(signed_in)
+        self._btn_cloud_del.clicked.connect(self._cloud_delete_save)
         tip = (
-            "Sao lưu/khôi phục file save ZIP (tối đa 10 MB) qua Supabase Storage"
+            "Sao lưu/khôi phục file save ZIP (tối đa 5 MB gói Free) qua Supabase Storage"
             if signed_in
-            else "Đăng nhập tài khoản Nexus để sao lưu Save lên Cloud (tối đa 10 MB)"
+            else "Đăng nhập tài khoản Nexus để sao lưu Save lên Cloud (tối đa 5 MB)"
         )
         self._btn_cloud_push.setToolTip(tip)
         self._btn_cloud_pull.setToolTip(tip)
+        self._btn_cloud_del.setToolTip(tip)
         cloud_row.addWidget(self._btn_cloud_push)
         cloud_row.addWidget(self._btn_cloud_pull)
-        self._cloud_save_status = QLabel("" if signed_in else "Đăng nhập để dùng Cloud Save (≤ 10 MB)")
+        cloud_row.addWidget(self._btn_cloud_del)
+        cloud_row.addStretch()
+        cl.addLayout(cloud_row)
+
+        self._cloud_save_status = QLabel(
+            "Lưu trữ Cloud gói Free: tối đa 5 MB mỗi game." if signed_in else "Đăng nhập để dùng Cloud Save (≤ 5 MB)."
+        )
         self._cloud_save_status.setWordWrap(True)
         self._cloud_save_status.setStyleSheet(f"font-size: 11px; color: {theme['text_muted']};")
-        cloud_row.addWidget(self._cloud_save_status, 1)
-        cl.addLayout(cloud_row)
+        cl.addWidget(self._cloud_save_status)
         lay.addWidget(card)
 
         list_card = QFrame()
@@ -319,6 +345,7 @@ class GameExtrasDialog(QDialog):
             return
         self._btn_cloud_push.setEnabled(False)
         self._btn_cloud_pull.setEnabled(False)
+        self._btn_cloud_del.setEnabled(False)
         self._cloud_save_status.setStyleSheet("font-size: 11px; color: #38BDF8;")
         self._cloud_save_status.setText("Đang đẩy Save lên Cloud...")
         self._cloud_worker = _CloudSaveWorker("upload", self.db, self.game, zip_path=selected_zip)
@@ -331,6 +358,7 @@ class GameExtrasDialog(QDialog):
         self._save_paths()
         self._btn_cloud_push.setEnabled(False)
         self._btn_cloud_pull.setEnabled(False)
+        self._btn_cloud_del.setEnabled(False)
         self._cloud_save_status.setStyleSheet("font-size: 11px; color: #38BDF8;")
         self._cloud_save_status.setText("Đang tải Save từ Cloud...")
         dest = get_save_backups_dir() / f"game_{self.game.id}" if self.game.id is not None else get_save_backups_dir()
@@ -338,10 +366,32 @@ class GameExtrasDialog(QDialog):
         self._cloud_worker.done.connect(self._on_cloud_save_done)
         self._cloud_worker.start()
 
+    def _cloud_delete_save(self) -> None:
+        if self._cloud_worker is not None and self._cloud_worker.isRunning():
+            return
+        ans = QMessageBox.question(
+            self,
+            "Xóa Save trên Cloud",
+            f"Xóa bản sao lưu Save trên Cloud của '{self.game.title}'?\n(Các bản backup trên máy này vẫn được giữ nguyên.)",
+            QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.No,
+        )
+        if ans != QMessageBox.Yes:
+            return
+        self._btn_cloud_push.setEnabled(False)
+        self._btn_cloud_pull.setEnabled(False)
+        self._btn_cloud_del.setEnabled(False)
+        self._cloud_save_status.setStyleSheet("font-size: 11px; color: #38BDF8;")
+        self._cloud_save_status.setText("Đang xóa Save trên Cloud...")
+        self._cloud_worker = _CloudSaveWorker("delete", self.db, self.game)
+        self._cloud_worker.done.connect(self._on_cloud_save_done)
+        self._cloud_worker.start()
+
     def _on_cloud_save_done(self, action: str, ok: bool, msg: str, path_str) -> None:
         signed_in = load_session_from_db(self.db) is not None
         self._btn_cloud_push.setEnabled(signed_in)
         self._btn_cloud_pull.setEnabled(signed_in)
+        self._btn_cloud_del.setEnabled(signed_in)
         self._cloud_save_status.setStyleSheet(f"font-size: 11px; color: {'#34D399' if ok else '#FCA5A5'};")
         self._cloud_save_status.setText(msg)
         if action == "upload" and ok:
@@ -458,7 +508,6 @@ class GameExtrasDialog(QDialog):
             pm = load_safe_pixmap(str(fp))
             if pm is not None:
                 btn.setIconSize(btn.size())
-                from PyQt5.QtGui import QIcon
                 btn.setIcon(QIcon(pm.scaled(198, 118, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)))
             else:
                 btn.setText(fp.name[:16])

@@ -1,7 +1,7 @@
 from typing import Optional
 
 from PyQt5.QtCore import QRectF, Qt, pyqtSignal
-from PyQt5.QtGui import QColor, QFont, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap
+from PyQt5.QtGui import QColor, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap
 from PyQt5.QtWidgets import QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
 from ...config import get_platform_info
@@ -10,13 +10,6 @@ from ...pixmap_cache import get_pixmap_cache
 from ...utils import format_playtime, format_relative_time
 from ..theme import get_current_theme
 from .game_card import deterministic_palette
-
-
-def _px_font(px: int, bold: bool = False) -> QFont:
-    f = QFont("Segoe UI")
-    f.setPixelSize(px)
-    f.setWeight(QFont.Bold if bold else QFont.Normal)
-    return f
 
 
 class ContinuePlayingBanner(QWidget):

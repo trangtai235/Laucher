@@ -2,10 +2,9 @@ import hashlib
 from functools import lru_cache
 from typing import Optional
 
-from PyQt5.QtCore import QPoint, QPointF, QRect, QRectF, QSize, Qt, pyqtSignal
+from PyQt5.QtCore import QPointF, QRect, QRectF, Qt
 from PyQt5.QtGui import (
     QColor,
-    QCursor,
     QFont,
     QFontMetrics,
     QLinearGradient,
@@ -15,11 +14,9 @@ from PyQt5.QtGui import (
     QPixmap,
     QRadialGradient,
 )
-from PyQt5.QtWidgets import QWidget
 
-from ...config import CARD_SIZES, get_platform_info
+from ...config import get_platform_info
 from ...models import Game
-from ...pixmap_cache import get_pixmap_cache
 from ...utils import format_elapsed_clock, format_playtime, normalize_search_text
 from ..theme import get_current_theme
 
@@ -475,119 +472,3 @@ def paint_game_card_to_painter(
             QPointF(inner.right() - radius, inner.top() + 1.0),
         )
     painter.restore()
-
-
-class GameCard(QWidget):
-    clicked = pyqtSignal(int)
-    launch_requested = pyqtSignal(int)
-    favorite_toggled = pyqtSignal(int)
-    context_menu_requested = pyqtSignal(int, QPoint)
-
-    def __init__(
-        self,
-        game: Game,
-        size_key: str = "medium",
-        selected: bool = False,
-        running: bool = False,
-        elapsed_seconds: int = 0,
-        parent: Optional[QWidget] = None,
-    ):
-        super().__init__(parent)
-        self.game = game
-        self._size_key = size_key if size_key in CARD_SIZES else "medium"
-        self._selected = selected
-        self._running = running
-        self._elapsed = elapsed_seconds
-        self._hovered = False
-        self._cover_pm: Optional[QPixmap] = None
-        self._icon_pm: Optional[QPixmap] = None
-
-        w, h = CARD_SIZES[self._size_key]
-        self.setFixedSize(w, h)
-        self.setMouseTracking(True)
-        self.setCursor(QCursor(Qt.PointingHandCursor))
-        self.setContextMenuPolicy(Qt.CustomContextMenu)
-        self.customContextMenuRequested.connect(self._on_ctx)
-        self.setToolTip(f"{game.title}\nNhấn đúp hoặc bấm nút ▶ để chơi ngay")
-        self._load_images()
-
-    def sizeHint(self) -> QSize:
-        w, h = CARD_SIZES[self._size_key]
-        return QSize(w, h)
-
-    def _load_images(self) -> None:
-        w, h = CARD_SIZES[self._size_key]
-        cache = get_pixmap_cache()
-        self._cover_pm = cache.get_sync(self.game.cover_path, w, h)
-        self._icon_pm = None
-        if self._cover_pm is None and not should_skip_generic_riot_icon(self.game):
-            self._icon_pm = cache.get_sync(self.game.icon_path, 96, 96)
-
-    def update_game(self, game: Game) -> None:
-        old_cover = self.game.cover_path
-        old_icon = self.game.icon_path
-        self.game = game
-        self.setToolTip(f"{game.title}\nNhấn đúp hoặc bấm nút ▶ để chơi ngay")
-        if game.cover_path != old_cover or game.icon_path != old_icon:
-            self._load_images()
-        self.update()
-
-    def set_selected(self, selected: bool) -> None:
-        if self._selected != selected:
-            self._selected = selected
-            self.update()
-
-    def set_running(self, running: bool, elapsed_seconds: int = 0) -> None:
-        self._running = running
-        self._elapsed = elapsed_seconds
-        self.update()
-
-    def enterEvent(self, event):
-        self._hovered = True
-        self.update()
-        super().enterEvent(event)
-
-    def leaveEvent(self, event):
-        self._hovered = False
-        self.update()
-        super().leaveEvent(event)
-
-    def mousePressEvent(self, event):
-        if event.button() == Qt.LeftButton and self.game.id is not None:
-            pos = event.pos()
-            rect_f = QRectF(0, 0, self.width(), self.height())
-            if card_fav_rect(rect_f).contains(pos):
-                self.favorite_toggled.emit(self.game.id)
-                return
-            if card_quick_play_rect(rect_f).contains(pos):
-                self.launch_requested.emit(self.game.id)
-                return
-            if self._hovered and card_hover_play_rect(rect_f).contains(pos):
-                self.launch_requested.emit(self.game.id)
-                return
-            self.clicked.emit(self.game.id)
-        super().mousePressEvent(event)
-
-    def mouseDoubleClickEvent(self, event):
-        if event.button() == Qt.LeftButton and self.game.id is not None:
-            self.launch_requested.emit(self.game.id)
-        super().mouseDoubleClickEvent(event)
-
-    def _on_ctx(self, pos: QPoint):
-        if self.game.id is not None:
-            self.context_menu_requested.emit(self.game.id, self.mapToGlobal(pos))
-
-    def paintEvent(self, event):
-        painter = QPainter(self)
-        paint_game_card_to_painter(
-            painter,
-            QRectF(0, 0, self.width(), self.height()),
-            self.game,
-            size_key=self._size_key,
-            selected=self._selected,
-            hovered=self._hovered,
-            running=self._running,
-            elapsed_seconds=self._elapsed,
-            cover_pm=self._cover_pm,
-            icon_pm=self._icon_pm,
-        )

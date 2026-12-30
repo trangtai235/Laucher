@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from io import BytesIO
 from pathlib import Path
 from typing import Any, Optional
+from urllib.parse import quote
 
 import requests
 from PIL import Image
@@ -29,519 +30,9 @@ SUPABASE_TABLES = (
 
 AVATAR_BUCKET = "nexus-media"
 SAVES_BUCKET = "nexus-saves"
-MAX_CLOUD_SAVE_BYTES = 10 * 1024 * 1024
+MAX_CLOUD_SAVE_BYTES = 5 * 1024 * 1024  # 5 MB Free-tier friendly cap
 
-SUPABASE_SCHEMA_SQL = """-- Nexus Game Launcher v0.3.0 — Full Ecosystem Backend Schema
--- Tables: profiles, user_folders, user_games, user_play_sessions,
---         user_launchers, user_devices, game_artwork_catalog
--- Storage: nexus-media (avatars <= 512 KB), nexus-saves (save ZIPs <= 10 MB)
-
-create or replace function public.set_nexus_updated_at()
-returns trigger
-language plpgsql
-security invoker
-set search_path = ''
-as $$
-begin
-  new.updated_at = pg_catalog.now();
-  return new;
-end;
-$$;
-
-create table if not exists public.profiles (
-  id uuid primary key references auth.users(id) on delete cascade,
-  display_name text not null default '',
-  avatar_color text not null default '#38BDF8',
-  avatar_path text not null default '',
-  bio text not null default '',
-  theme_name text not null default 'cyber_nebula',
-  custom_theme_colors jsonb not null default '{}'::jsonb,
-  preferences jsonb not null default '{}'::jsonb,
-  last_synced_at timestamptz,
-  created_at timestamptz not null default now(),
-  updated_at timestamptz not null default now()
-);
-
-alter table public.profiles add column if not exists avatar_path text not null default '';
-
-create table if not exists public.user_folders (
-  id bigint generated always as identity primary key,
-  user_id uuid not null references auth.users(id) on delete cascade,
-  name text not null,
-  color text not null default '#38BDF8',
-  description text not null default '',
-  sort_order integer not null default 0,
-  created_at timestamptz not null default now(),
-  updated_at timestamptz not null default now(),
-  unique (user_id, name)
-);
-
-create table if not exists public.user_games (
-  id bigint generated always as identity primary key,
-  user_id uuid not null references auth.users(id) on delete cascade,
-  game_key text not null,
-  title text not null,
-  platform text not null default 'pc',
-  external_id text not null default '',
-  launch_type text not null default 'exe',
-  executable_path text not null default '',
-  launch_args text not null default '',
-  install_dir text not null default '',
-  tags text[] not null default '{}'::text[],
-  folders text[] not null default '{}'::text[],
-  notes text not null default '',
-  rating smallint not null default 0 check (rating >= 0 and rating <= 5),
-  is_favorite boolean not null default false,
-  is_pinned boolean not null default false,
-  is_hidden boolean not null default false,
-  completion_status text not null default 'none',
-  cpu_priority text not null default 'normal',
-  play_count integer not null default 0 check (play_count >= 0),
-  total_playtime_seconds bigint not null default 0 check (total_playtime_seconds >= 0),
-  last_played_at timestamptz,
-  install_size_bytes bigint not null default 0 check (install_size_bytes >= 0),
-  created_at timestamptz not null default now(),
-  updated_at timestamptz not null default now(),
-  unique (user_id, game_key)
-);
-
-create table if not exists public.user_play_sessions (
-  id bigint generated always as identity primary key,
-  user_id uuid not null references auth.users(id) on delete cascade,
-  game_key text not null,
-  game_title text not null default '',
-  started_at timestamptz not null,
-  ended_at timestamptz not null,
-  duration_seconds integer not null default 0 check (duration_seconds >= 0),
-  device_name text not null default '',
-  created_at timestamptz not null default now(),
-  unique (user_id, game_key, started_at)
-);
-
-create table if not exists public.user_launchers (
-  id bigint generated always as identity primary key,
-  user_id uuid not null references auth.users(id) on delete cascade,
-  launcher_key text not null,
-  name text not null,
-  category text not null default 'store',
-  launch_type text not null default 'exe',
-  executable_path text not null default '',
-  launch_args text not null default '',
-  accent_color text not null default '#38BDF8',
-  is_pinned boolean not null default true,
-  launch_count integer not null default 0 check (launch_count >= 0),
-  last_launched_at timestamptz,
-  created_at timestamptz not null default now(),
-  updated_at timestamptz not null default now(),
-  unique (user_id, launcher_key)
-);
-
-create table if not exists public.user_devices (
-  id bigint generated always as identity primary key,
-  user_id uuid not null references auth.users(id) on delete cascade,
-  device_id text not null,
-  device_name text not null default '',
-  os_info text not null default '',
-  app_version text not null default '',
-  games_count integer not null default 0 check (games_count >= 0),
-  total_playtime_seconds bigint not null default 0 check (total_playtime_seconds >= 0),
-  last_seen_at timestamptz not null default now(),
-  created_at timestamptz not null default now(),
-  updated_at timestamptz not null default now(),
-  unique (user_id, device_id)
-);
-
-create table if not exists public.game_artwork_catalog (
-  game_key text primary key,
-  title text not null default '',
-  platform text not null default 'pc',
-  cover_url text not null default '' check (cover_url = '' or cover_url ~ '^https://'),
-  hero_url text not null default '' check (hero_url = '' or hero_url ~ '^https://'),
-  source text not null default '',
-  contributed_by uuid references auth.users(id) on delete set null,
-  created_at timestamptz not null default now(),
-  updated_at timestamptz not null default now()
-);
-
--- Updated-at triggers
-drop trigger if exists trg_profiles_updated_at on public.profiles;
-create trigger trg_profiles_updated_at
-before update on public.profiles
-for each row execute function public.set_nexus_updated_at();
-
-drop trigger if exists trg_user_folders_updated_at on public.user_folders;
-create trigger trg_user_folders_updated_at
-before update on public.user_folders
-for each row execute function public.set_nexus_updated_at();
-
-drop trigger if exists trg_user_games_updated_at on public.user_games;
-create trigger trg_user_games_updated_at
-before update on public.user_games
-for each row execute function public.set_nexus_updated_at();
-
-drop trigger if exists trg_user_launchers_updated_at on public.user_launchers;
-create trigger trg_user_launchers_updated_at
-before update on public.user_launchers
-for each row execute function public.set_nexus_updated_at();
-
-drop trigger if exists trg_user_devices_updated_at on public.user_devices;
-create trigger trg_user_devices_updated_at
-before update on public.user_devices
-for each row execute function public.set_nexus_updated_at();
-
-drop trigger if exists trg_game_artwork_catalog_updated_at on public.game_artwork_catalog;
-create trigger trg_game_artwork_catalog_updated_at
-before update on public.game_artwork_catalog
-for each row execute function public.set_nexus_updated_at();
-
--- Indexes for RLS and query performance
-create index if not exists idx_user_folders_user_id on public.user_folders (user_id);
-create index if not exists idx_user_games_user_id on public.user_games (user_id);
-create index if not exists idx_user_play_sessions_user_started on public.user_play_sessions (user_id, started_at desc);
-create index if not exists idx_user_launchers_user_id on public.user_launchers (user_id);
-create index if not exists idx_user_devices_user_seen on public.user_devices (user_id, last_seen_at desc);
-create index if not exists idx_game_artwork_catalog_contributor on public.game_artwork_catalog (contributed_by);
-
--- Explicit least-privilege Data API grants
-revoke all on table public.profiles, public.user_folders, public.user_games, public.user_play_sessions, public.user_launchers, public.user_devices, public.game_artwork_catalog from anon, public;
-grant usage on schema public to anon, authenticated;
-grant select on table public.game_artwork_catalog to anon;
-grant select, insert, update, delete on table public.profiles, public.user_folders, public.user_games, public.user_play_sessions, public.user_launchers, public.user_devices, public.game_artwork_catalog to authenticated;
-grant usage, select on all sequences in schema public to authenticated;
-
--- Strict Row Level Security (cached auth.uid() via SELECT)
-alter table public.profiles enable row level security;
-alter table public.profiles force row level security;
-
-alter table public.user_folders enable row level security;
-alter table public.user_folders force row level security;
-
-alter table public.user_games enable row level security;
-alter table public.user_games force row level security;
-
-alter table public.user_play_sessions enable row level security;
-alter table public.user_play_sessions force row level security;
-
-alter table public.user_launchers enable row level security;
-alter table public.user_launchers force row level security;
-
-alter table public.user_devices enable row level security;
-alter table public.user_devices force row level security;
-
-alter table public.game_artwork_catalog enable row level security;
-alter table public.game_artwork_catalog force row level security;
-
--- Policies: public.profiles
-drop policy if exists "profiles_select_own" on public.profiles;
-create policy "profiles_select_own"
-on public.profiles
-for select
-to authenticated
-using ((select auth.uid()) = id);
-
-drop policy if exists "profiles_insert_own" on public.profiles;
-create policy "profiles_insert_own"
-on public.profiles
-for insert
-to authenticated
-with check ((select auth.uid()) = id);
-
-drop policy if exists "profiles_update_own" on public.profiles;
-create policy "profiles_update_own"
-on public.profiles
-for update
-to authenticated
-using ((select auth.uid()) = id)
-with check ((select auth.uid()) = id);
-
-drop policy if exists "profiles_delete_own" on public.profiles;
-create policy "profiles_delete_own"
-on public.profiles
-for delete
-to authenticated
-using ((select auth.uid()) = id);
-
--- Policies: public.user_folders
-drop policy if exists "user_folders_select_own" on public.user_folders;
-create policy "user_folders_select_own"
-on public.user_folders
-for select
-to authenticated
-using ((select auth.uid()) = user_id);
-
-drop policy if exists "user_folders_insert_own" on public.user_folders;
-create policy "user_folders_insert_own"
-on public.user_folders
-for insert
-to authenticated
-with check ((select auth.uid()) = user_id);
-
-drop policy if exists "user_folders_update_own" on public.user_folders;
-create policy "user_folders_update_own"
-on public.user_folders
-for update
-to authenticated
-using ((select auth.uid()) = user_id)
-with check ((select auth.uid()) = user_id);
-
-drop policy if exists "user_folders_delete_own" on public.user_folders;
-create policy "user_folders_delete_own"
-on public.user_folders
-for delete
-to authenticated
-using ((select auth.uid()) = user_id);
-
--- Policies: public.user_games
-drop policy if exists "user_games_select_own" on public.user_games;
-create policy "user_games_select_own"
-on public.user_games
-for select
-to authenticated
-using ((select auth.uid()) = user_id);
-
-drop policy if exists "user_games_insert_own" on public.user_games;
-create policy "user_games_insert_own"
-on public.user_games
-for insert
-to authenticated
-with check ((select auth.uid()) = user_id);
-
-drop policy if exists "user_games_update_own" on public.user_games;
-create policy "user_games_update_own"
-on public.user_games
-for update
-to authenticated
-using ((select auth.uid()) = user_id)
-with check ((select auth.uid()) = user_id);
-
-drop policy if exists "user_games_delete_own" on public.user_games;
-create policy "user_games_delete_own"
-on public.user_games
-for delete
-to authenticated
-using ((select auth.uid()) = user_id);
-
--- Policies: public.user_play_sessions
-drop policy if exists "user_play_sessions_select_own" on public.user_play_sessions;
-create policy "user_play_sessions_select_own"
-on public.user_play_sessions
-for select
-to authenticated
-using ((select auth.uid()) = user_id);
-
-drop policy if exists "user_play_sessions_insert_own" on public.user_play_sessions;
-create policy "user_play_sessions_insert_own"
-on public.user_play_sessions
-for insert
-to authenticated
-with check ((select auth.uid()) = user_id);
-
-drop policy if exists "user_play_sessions_update_own" on public.user_play_sessions;
-create policy "user_play_sessions_update_own"
-on public.user_play_sessions
-for update
-to authenticated
-using ((select auth.uid()) = user_id)
-with check ((select auth.uid()) = user_id);
-
-drop policy if exists "user_play_sessions_delete_own" on public.user_play_sessions;
-create policy "user_play_sessions_delete_own"
-on public.user_play_sessions
-for delete
-to authenticated
-using ((select auth.uid()) = user_id);
-
--- Policies: public.user_launchers
-drop policy if exists "user_launchers_select_own" on public.user_launchers;
-create policy "user_launchers_select_own"
-on public.user_launchers
-for select
-to authenticated
-using ((select auth.uid()) = user_id);
-
-drop policy if exists "user_launchers_insert_own" on public.user_launchers;
-create policy "user_launchers_insert_own"
-on public.user_launchers
-for insert
-to authenticated
-with check ((select auth.uid()) = user_id);
-
-drop policy if exists "user_launchers_update_own" on public.user_launchers;
-create policy "user_launchers_update_own"
-on public.user_launchers
-for update
-to authenticated
-using ((select auth.uid()) = user_id)
-with check ((select auth.uid()) = user_id);
-
-drop policy if exists "user_launchers_delete_own" on public.user_launchers;
-create policy "user_launchers_delete_own"
-on public.user_launchers
-for delete
-to authenticated
-using ((select auth.uid()) = user_id);
-
--- Policies: public.user_devices
-drop policy if exists "user_devices_select_own" on public.user_devices;
-create policy "user_devices_select_own"
-on public.user_devices
-for select
-to authenticated
-using ((select auth.uid()) = user_id);
-
-drop policy if exists "user_devices_insert_own" on public.user_devices;
-create policy "user_devices_insert_own"
-on public.user_devices
-for insert
-to authenticated
-with check ((select auth.uid()) = user_id);
-
-drop policy if exists "user_devices_update_own" on public.user_devices;
-create policy "user_devices_update_own"
-on public.user_devices
-for update
-to authenticated
-using ((select auth.uid()) = user_id)
-with check ((select auth.uid()) = user_id);
-
-drop policy if exists "user_devices_delete_own" on public.user_devices;
-create policy "user_devices_delete_own"
-on public.user_devices
-for delete
-to authenticated
-using ((select auth.uid()) = user_id);
-
--- Policies: public.game_artwork_catalog
-drop policy if exists "game_artwork_catalog_select_all" on public.game_artwork_catalog;
-create policy "game_artwork_catalog_select_all"
-on public.game_artwork_catalog
-for select
-to anon, authenticated
-using (true);
-
-drop policy if exists "game_artwork_catalog_insert_own" on public.game_artwork_catalog;
-create policy "game_artwork_catalog_insert_own"
-on public.game_artwork_catalog
-for insert
-to authenticated
-with check ((select auth.uid()) = contributed_by);
-
-drop policy if exists "game_artwork_catalog_update_own" on public.game_artwork_catalog;
-create policy "game_artwork_catalog_update_own"
-on public.game_artwork_catalog
-for update
-to authenticated
-using ((select auth.uid()) = contributed_by)
-with check ((select auth.uid()) = contributed_by);
-
-drop policy if exists "game_artwork_catalog_delete_own" on public.game_artwork_catalog;
-create policy "game_artwork_catalog_delete_own"
-on public.game_artwork_catalog
-for delete
-to authenticated
-using ((select auth.uid()) = contributed_by);
-
--- Private Storage buckets
-insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
-values
-  ('nexus-media', 'nexus-media', false, 524288, array['image/jpeg', 'image/png', 'image/webp']),
-  ('nexus-saves', 'nexus-saves', false, 10485760, array['application/zip', 'application/octet-stream'])
-on conflict (id) do update set
-  public = excluded.public,
-  file_size_limit = excluded.file_size_limit,
-  allowed_mime_types = excluded.allowed_mime_types;
-
--- Storage RLS: nexus-media (per-user folder)
-drop policy if exists "nexus_media_select_own" on storage.objects;
-create policy "nexus_media_select_own"
-on storage.objects
-for select
-to authenticated
-using (
-  bucket_id = 'nexus-media'
-  and (storage.foldername(name))[1] = (select auth.uid()::text)
-);
-
-drop policy if exists "nexus_media_insert_own" on storage.objects;
-create policy "nexus_media_insert_own"
-on storage.objects
-for insert
-to authenticated
-with check (
-  bucket_id = 'nexus-media'
-  and (storage.foldername(name))[1] = (select auth.uid()::text)
-);
-
-drop policy if exists "nexus_media_update_own" on storage.objects;
-create policy "nexus_media_update_own"
-on storage.objects
-for update
-to authenticated
-using (
-  bucket_id = 'nexus-media'
-  and (storage.foldername(name))[1] = (select auth.uid()::text)
-)
-with check (
-  bucket_id = 'nexus-media'
-  and (storage.foldername(name))[1] = (select auth.uid()::text)
-);
-
-drop policy if exists "nexus_media_delete_own" on storage.objects;
-create policy "nexus_media_delete_own"
-on storage.objects
-for delete
-to authenticated
-using (
-  bucket_id = 'nexus-media'
-  and (storage.foldername(name))[1] = (select auth.uid()::text)
-);
-
--- Storage RLS: nexus-saves (per-user folder)
-drop policy if exists "nexus_saves_select_own" on storage.objects;
-create policy "nexus_saves_select_own"
-on storage.objects
-for select
-to authenticated
-using (
-  bucket_id = 'nexus-saves'
-  and (storage.foldername(name))[1] = (select auth.uid()::text)
-);
-
-drop policy if exists "nexus_saves_insert_own" on storage.objects;
-create policy "nexus_saves_insert_own"
-on storage.objects
-for insert
-to authenticated
-with check (
-  bucket_id = 'nexus-saves'
-  and (storage.foldername(name))[1] = (select auth.uid()::text)
-);
-
-drop policy if exists "nexus_saves_update_own" on storage.objects;
-create policy "nexus_saves_update_own"
-on storage.objects
-for update
-to authenticated
-using (
-  bucket_id = 'nexus-saves'
-  and (storage.foldername(name))[1] = (select auth.uid()::text)
-)
-with check (
-  bucket_id = 'nexus-saves'
-  and (storage.foldername(name))[1] = (select auth.uid()::text)
-);
-
-drop policy if exists "nexus_saves_delete_own" on storage.objects;
-create policy "nexus_saves_delete_own"
-on storage.objects
-for delete
-to authenticated
-using (
-  bucket_id = 'nexus-saves'
-  and (storage.foldername(name))[1] = (select auth.uid()::text)
-);
-"""
-
+_TOMBSTONE_BUCKETS = ("games", "folders", "launchers")
 _SAFE_CATALOG_KEY_RE = re.compile(r"^[a-z0-9:_.-]+$")
 _PREF_SYNC_KEYS = (
     "show_continue_banner",
@@ -620,8 +111,54 @@ def prepare_avatar_jpeg_bytes(image_path: Path, size: int = 128) -> bytes:
         return buf.getvalue()
 
 
+def _load_tombstones(db: GameDatabase) -> dict[str, list[str]]:
+    raw = db.get_setting("cloud_tombstones", {})
+    out: dict[str, list[str]] = {b: [] for b in _TOMBSTONE_BUCKETS}
+    if isinstance(raw, dict):
+        for b in _TOMBSTONE_BUCKETS:
+            vals = raw.get(b)
+            if isinstance(vals, list):
+                out[b] = [str(v).strip() for v in vals if str(v).strip()]
+    return out
+
+
+def record_cloud_tombstone(db: GameDatabase, bucket: str, key: str) -> None:
+    if bucket not in _TOMBSTONE_BUCKETS:
+        return
+    clean_key = str(key or "").strip()
+    if not clean_key or load_session_from_db(db) is None:
+        return
+    cur = _load_tombstones(db)
+    if clean_key not in cur[bucket]:
+        cur[bucket].append(clean_key)
+        db.set_setting("cloud_tombstones", cur)
+
+
+def clear_cloud_tombstones(db: GameDatabase) -> None:
+    db.set_setting("cloud_tombstones", {b: [] for b in _TOMBSTONE_BUCKETS})
+
+
+def estimate_cloud_footprint_kb(db: GameDatabase) -> float:
+    """Estimate lightweight Supabase Free-tier usage (Postgres rows + compressed avatar)."""
+    games_n = len(db.list_games(include_hidden=True))
+    folders_n = len(db.list_folders())
+    launchers_n = len(db.list_launchers(pinned_only=False))
+    sessions_n = len(db.list_all_play_sessions(limit=500))
+    total_bytes = 1200 + games_n * 720 + folders_n * 180 + launchers_n * 240 + sessions_n * 160
+    if str(db.get_setting("account_avatar_path", "") or "").strip():
+        local_av = str(db.get_setting("account_avatar_local", "") or "").strip()
+        if local_av and Path(local_av).is_file():
+            try:
+                total_bytes += Path(local_av).stat().st_size
+            except OSError:
+                total_bytes += 12 * 1024
+        else:
+            total_bytes += 12 * 1024
+    return round(total_bytes / 1024.0, 1)
+
+
 def compute_library_fingerprint(db: GameDatabase) -> str:
-    """Fast SHA-256 fingerprint of syncable local library + profile state."""
+    """Fast SHA-256 fingerprint of syncable local library + profile + tombstones state."""
     games = sorted(
         [
             (
@@ -638,6 +175,7 @@ def compute_library_fingerprint(db: GameDatabase) -> str:
                 g.notes or "",
                 tuple(sorted(g.tags or [], key=str.lower)),
                 int(g.install_size_bytes or 0),
+                json.dumps(g.companion_apps or [], ensure_ascii=False, sort_keys=True),
             )
             for g in db.list_games(include_hidden=True)
         ],
@@ -665,8 +203,9 @@ def compute_library_fingerprint(db: GameDatabase) -> str:
         db.get_setting("custom_theme_colors", {}) or {},
         {k: db.get_setting(k) for k in _PREF_SYNC_KEYS},
     )
+    tombstones = _load_tombstones(db)
     blob = json.dumps(
-        {"g": games, "f": folders, "l": launchers, "s": sess_sig, "p": profile_sig},
+        {"g": games, "f": folders, "l": launchers, "s": sess_sig, "p": profile_sig, "t": tombstones},
         ensure_ascii=False,
         sort_keys=True,
         default=str,
@@ -703,7 +242,21 @@ def translate_auth_error(raw: str) -> str:
         return "Bạn thao tác quá nhanh. Vui lòng đợi 1 phút rồi thử lại."
     if "same password" in low or "different from the old password" in low:
         return "Mật khẩu mới phải khác mật khẩu hiện tại."
+    if "project is paused" in low or "540" in low or "paused" in low:
+        return (
+            "Máy chủ Supabase Free đang tạm ngủ do 7 ngày không hoạt động. "
+            "Hãy bấm Restore trong Supabase Dashboard — chế độ Offline vẫn dùng bình thường!"
+        )
     return msg or "Đã xảy ra lỗi không xác định. Vui lòng thử lại."
+
+
+def _format_http_error(resp: requests.Response, prefix: str) -> str:
+    if resp.status_code == 540:
+        return translate_auth_error("project is paused")
+    raw = _extract_error(resp)
+    if "paused" in raw.lower():
+        return translate_auth_error(raw)
+    return f"{prefix} (HTTP {resp.status_code}): {raw}"
 
 
 def _extract_error(resp: requests.Response) -> str:
@@ -765,6 +318,7 @@ def save_session_to_db(db: GameDatabase, session: Optional[SupabaseSession]) -> 
         db.set_setting("account_bio", "")
         db.set_setting("supabase_last_sync", "")
         db.set_setting("supabase_sync_hash", "")
+        clear_cloud_tombstones(db)
         return
     db.set_setting("supabase_access_token", session.access_token or "")
     db.set_setting("supabase_refresh_token", session.refresh_token or "")
@@ -1338,7 +892,7 @@ class SupabaseSyncClient:
             return False, "Không tìm thấy tệp sao lưu Save (.zip)."
         size = zp.stat().st_size
         if size > MAX_CLOUD_SAVE_BYTES:
-            return False, "Bản sao lưu Save vượt quá giới hạn Cloud (10 MB)."
+            return False, "Bản sao lưu Save vượt quá giới hạn gói Free (5 MB)."
         ok, msg, sess = self.ensure_valid_session(db)
         if not ok or sess is None:
             return False, msg
@@ -1396,6 +950,100 @@ class SupabaseSyncClient:
             return True, f"Đã tải Save từ Cloud ({len(r.content) / 1024:.1f} KB)!", out_path
         except requests.RequestException as exc:
             return False, f"Lỗi mạng khi tải Save từ Cloud: {exc}", None
+
+    def delete_avatar(self, db: GameDatabase) -> tuple[bool, str]:
+        cfg_err = self._validate_config()
+        if cfg_err:
+            return False, cfg_err
+        ok, msg, sess = self.ensure_valid_session(db)
+        if not ok or sess is None:
+            return False, msg
+        remote_path = str(db.get_setting("account_avatar_path", "") or "").strip()
+        try:
+            if remote_path:
+                self._http_call(
+                    "delete",
+                    f"{self.url}/storage/v1/object/{AVATAR_BUCKET}/{remote_path}",
+                    headers={
+                        "apikey": self.publishable_key,
+                        "Authorization": f"Bearer {sess.access_token}",
+                    },
+                    timeout=self.timeout,
+                )
+            local_av = str(db.get_setting("account_avatar_local", "") or "").strip()
+            if local_av and Path(local_av).is_file():
+                try:
+                    Path(local_av).unlink()
+                except OSError:
+                    pass
+            db.set_setting("account_avatar_path", "")
+            db.set_setting("account_avatar_local", "")
+            local_prof = load_profile_from_db(db)
+            local_prof.avatar_path = ""
+            self._upsert_profile_row(
+                access_token=sess.access_token,
+                user_id=sess.user_id,
+                display_name=local_prof.display_name,
+                avatar_color=local_prof.avatar_color,
+                avatar_path="",
+                bio=local_prof.bio,
+                theme_name=local_prof.theme_name,
+                custom_theme_colors=local_prof.custom_theme_colors,
+                preferences=local_prof.preferences,
+            )
+            return True, "Đã xóa ảnh đại diện khỏi Cloud."
+        except requests.RequestException as exc:
+            return False, f"Lỗi mạng khi xóa ảnh đại diện: {exc}"
+
+    def delete_game_save_zip(self, db: GameDatabase, game: Game) -> tuple[bool, str]:
+        cfg_err = self._validate_config()
+        if cfg_err:
+            return False, cfg_err
+        ok, msg, sess = self.ensure_valid_session(db)
+        if not ok or sess is None:
+            return False, msg
+        safe_key = safe_storage_segment(compute_game_key(game))
+        remote_path = f"{sess.user_id}/{safe_key}/latest.zip"
+        try:
+            r = self._http_call(
+                "delete",
+                f"{self.url}/storage/v1/object/{SAVES_BUCKET}/{remote_path}",
+                headers={
+                    "apikey": self.publishable_key,
+                    "Authorization": f"Bearer {sess.access_token}",
+                },
+                timeout=self.timeout,
+            )
+            if r.status_code in (200, 204, 404):
+                return True, "Đã xóa bản Save trên Cloud để giải phóng dung lượng!"
+            return False, _format_http_error(r, "Xóa Save Cloud thất bại")
+        except requests.RequestException as exc:
+            return False, f"Lỗi mạng khi xóa Save Cloud: {exc}"
+
+    def prune_old_devices(self, db: GameDatabase, max_keep: int = 5) -> int:
+        devices = self.list_user_devices(db)
+        if len(devices) <= max(1, int(max_keep)):
+            return 0
+        ok, _, sess = self.ensure_valid_session(db)
+        if not ok or sess is None:
+            return 0
+        pruned = 0
+        for old in devices[max(1, int(max_keep)) :]:
+            old_id = str(old.get("device_id") or "").strip()
+            if not old_id:
+                continue
+            try:
+                r = self._http_call(
+                    "delete",
+                    f"{self.url}/rest/v1/user_devices?user_id=eq.{sess.user_id}&device_id=eq.{quote(old_id, safe='')}",
+                    headers=self._headers(access_token=sess.access_token),
+                    timeout=min(self.timeout, 6.0),
+                )
+                if r.status_code in (200, 204):
+                    pruned += 1
+            except requests.RequestException:
+                continue
+        return pruned
 
     # ---------- Shared Devices & Artwork Catalog ----------
     def list_user_devices(self, db: GameDatabase) -> list[dict]:
@@ -1517,6 +1165,7 @@ class SupabaseSyncClient:
             "pushed_games": 0,
             "pushed_sessions": 0,
             "pushed_launchers": 0,
+            "deleted_cloud": 0,
             "theme_synced": False,
             "skipped": False,
         }
@@ -1539,6 +1188,32 @@ class SupabaseSyncClient:
         local_prof = load_profile_from_db(db)
 
         try:
+            # --- 0. FLUSH pending deletions (tombstones) before pulling ---
+            tombstones = _load_tombstones(db)
+            tomb_changed = False
+            delete_specs = (
+                ("games", "user_games", "game_key"),
+                ("folders", "user_folders", "name"),
+                ("launchers", "user_launchers", "launcher_key"),
+            )
+            for bucket, tbl, col in delete_specs:
+                remaining: list[str] = []
+                for key_val in tombstones.get(bucket, []):
+                    rd = self._http_call(
+                        "delete",
+                        f"{self.url}/rest/v1/{tbl}?user_id=eq.{uid}&{col}=eq.{quote(key_val, safe='')}",
+                        headers=self._headers(access_token=tok),
+                        timeout=req_timeout,
+                    )
+                    if rd.status_code in (200, 204):
+                        stats["deleted_cloud"] += 1
+                        tomb_changed = True
+                    else:
+                        remaining.append(key_val)
+                tombstones[bucket] = remaining
+            if tomb_changed:
+                db.set_setting("cloud_tombstones", tombstones)
+
             # --- 1. PULL profile ---
             r_prof = self._http_call(
                 "get",
@@ -1547,7 +1222,7 @@ class SupabaseSyncClient:
                 timeout=req_timeout,
             )
             if r_prof.status_code != 200:
-                return False, f"Tải hồ sơ thất bại (HTTP {r_prof.status_code}): {_extract_error(r_prof)}", stats
+                return False, _format_http_error(r_prof, "Tải hồ sơ thất bại"), stats
             prof_rows = r_prof.json() if r_prof.text else []
             if prof_rows and isinstance(prof_rows[0], dict):
                 pr = prof_rows[0]
@@ -1576,8 +1251,10 @@ class SupabaseSyncClient:
                     stats["theme_synced"] = True
                 if isinstance(c_prefs, dict):
                     for pk in _PREF_SYNC_KEYS:
-                        if pk in c_prefs and not local_prof.preferences.get(pk) and c_prefs[pk]:
-                            local_prof.preferences[pk] = c_prefs[pk]
+                        if pk in c_prefs and c_prefs[pk] is not None:
+                            if not local_prof.preferences.get(pk) and c_prefs[pk]:
+                                local_prof.preferences[pk] = c_prefs[pk]
+                                db.set_setting(pk, c_prefs[pk])
                 save_profile_to_db(db, local_prof)
 
             # --- 2. PULL & merge folders ---
@@ -1662,6 +1339,8 @@ class SupabaseSyncClient:
                 c_pin = bool(rg.get("is_pinned", False))
                 c_notes = str(rg.get("notes") or "")
                 c_status = str(rg.get("completion_status") or "none")
+                raw_comp = rg.get("companion_apps")
+                c_comp = [c for c in raw_comp if isinstance(c, dict) and c.get("path")] if isinstance(raw_comp, list) else []
 
                 local_g = local_by_key.get(gkey)
                 if local_g is not None and local_g.id is not None:
@@ -1694,6 +1373,9 @@ class SupabaseSyncClient:
                     if c_status not in ("", "none") and (local_g.completion_status or "none") in ("", "none"):
                         local_g.completion_status = c_status
                         changed = True
+                    if c_comp and not local_g.companion_apps:
+                        local_g.companion_apps = c_comp
+                        changed = True
                     existing_tags_low = {t.lower() for t in local_g.tags}
                     for t in c_tags:
                         if t.lower() not in existing_tags_low:
@@ -1724,6 +1406,7 @@ class SupabaseSyncClient:
                         is_hidden=bool(rg.get("is_hidden", False)),
                         completion_status=c_status or "none",
                         cpu_priority=str(rg.get("cpu_priority") or "normal"),
+                        companion_apps=c_comp,
                         play_count=c_count,
                         total_playtime_seconds=c_playtime,
                         last_played_at=c_last or None,
@@ -1882,6 +1565,7 @@ class SupabaseSyncClient:
                         "total_playtime_seconds": max(0, int(g.total_playtime_seconds or 0)),
                         "last_played_at": _to_pg_timestamptz(g.last_played_at),
                         "install_size_bytes": max(0, int(g.install_size_bytes or 0)),
+                        "companion_apps": list(g.companion_apps or []),
                     }
                     for gk, g in best_games_by_key.items()
                 ]
@@ -1997,6 +1681,7 @@ class SupabaseSyncClient:
                 json=device_payload,
                 timeout=req_timeout,
             )
+            self.prune_old_devices(db, max_keep=5)
 
             # --- 11. PUSH profile ---
             rp_p = self._upsert_profile_row(
@@ -2030,6 +1715,8 @@ class SupabaseSyncClient:
                 parts.append(f"nhận {stats['pulled_launchers']} launcher mới")
             if stats["pulled_sessions"] > 0:
                 parts.append(f"nhận {stats['pulled_sessions']} phiên chơi")
+            if stats["deleted_cloud"] > 0:
+                parts.append(f"dọn {stats['deleted_cloud']} mục đã xóa")
             return True, " • ".join(parts) + "!", stats
         except requests.RequestException as exc:
             return False, f"Lỗi mạng khi đồng bộ tài khoản: {exc}", stats

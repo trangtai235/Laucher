@@ -1,7 +1,7 @@
 -- Nexus Game Launcher v0.3.0 — Full Ecosystem Backend Schema
 -- Tables: profiles, user_folders, user_games, user_play_sessions,
 --         user_launchers, user_devices, game_artwork_catalog
--- Storage: nexus-media (avatars <= 512 KB), nexus-saves (save ZIPs <= 10 MB)
+-- Storage: nexus-media (avatars <= 512 KB), nexus-saves (save ZIPs <= 5 MB)
 
 create or replace function public.set_nexus_updated_at()
 returns trigger
@@ -67,10 +67,13 @@ create table if not exists public.user_games (
   total_playtime_seconds bigint not null default 0 check (total_playtime_seconds >= 0),
   last_played_at timestamptz,
   install_size_bytes bigint not null default 0 check (install_size_bytes >= 0),
+  companion_apps jsonb not null default '[]'::jsonb,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
   unique (user_id, game_key)
 );
+
+alter table public.user_games add column if not exists companion_apps jsonb not null default '[]'::jsonb;
 
 create table if not exists public.user_play_sessions (
   id bigint generated always as identity primary key,
@@ -412,7 +415,7 @@ using ((select auth.uid()) = contributed_by);
 insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
 values
   ('nexus-media', 'nexus-media', false, 524288, array['image/jpeg', 'image/png', 'image/webp']),
-  ('nexus-saves', 'nexus-saves', false, 10485760, array['application/zip', 'application/octet-stream'])
+  ('nexus-saves', 'nexus-saves', false, 5242880, array['application/zip', 'application/octet-stream'])
 on conflict (id) do update set
   public = excluded.public,
   file_size_limit = excluded.file_size_limit,

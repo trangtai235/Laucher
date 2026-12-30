@@ -2,7 +2,7 @@ from datetime import datetime
 from typing import Optional
 
 from PyQt5.QtCore import QRectF, Qt, pyqtSignal
-from PyQt5.QtGui import QColor, QFont, QLinearGradient, QPainter, QPainterPath, QPen
+from PyQt5.QtGui import QColor, QFont, QLinearGradient, QPainter, QPen
 from PyQt5.QtWidgets import (
     QButtonGroup,
     QFrame,

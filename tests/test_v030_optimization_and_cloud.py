@@ -191,7 +191,7 @@ class TestV030OptimizationAndCloud(unittest.TestCase):
             f.truncate(MAX_CLOUD_SAVE_BYTES + 10)
         ok_huge, msg_huge = client.upload_game_save_zip(self.db, game, huge)
         self.assertFalse(ok_huge)
-        self.assertIn("10 MB", msg_huge)
+        self.assertIn("5 MB", msg_huge)
 
         good_zip = self.tdp / "save.zip"
         good_zip.write_bytes(b"PK\x03\x04DEMO_SAVE")
@@ -226,6 +226,7 @@ class TestV030OptimizationAndCloud(unittest.TestCase):
             _fake_resp(200, []),  # games
             _fake_resp(200, []),  # sessions
             _fake_resp(200, [{"launcher_key": "store:steam", "name": "Steam", "category": "store", "launch_count": 9}]),
+            _fake_resp(200, []),  # devices (prune)
         ]
         mock_post.return_value = _fake_resp(201, {})
         ok, _, stats = client.sync_library(self.db, app_version="0.3.0", force=True)

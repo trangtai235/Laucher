@@ -242,15 +242,6 @@ def get_all_themes() -> dict:
     return out
 
 
-def get_theme(name: Optional[str] = None) -> dict:
-    key = name if name is not None else _current_theme_name
-    if key == CUSTOM_THEME_KEY:
-        return _custom_theme
-    if key in THEMES:
-        return THEMES[key]
-    return _custom_theme if _current_theme_name == CUSTOM_THEME_KEY else THEMES.get(_current_theme_name, THEMES[DEFAULT_THEME])
-
-
 def set_current_theme(name: str) -> dict:
     global _current_theme_name, PALETTE
     if name == CUSTOM_THEME_KEY:
@@ -665,24 +656,6 @@ def get_stylesheet(theme_name: Optional[str] = None) -> str:
         background-color: {p["surface"]};
         border: 1px solid {p["border"]};
         border-radius: 10px;
-    }}
-
-    /* List Row */
-    QFrame#GameListRow {{
-        background-color: {p["surface"]};
-        border: 1px solid {p["border"]};
-        border-radius: 12px;
-    }}
-    QFrame#GameListRow:hover {{
-        background-color: {p["card"]};
-        border-color: {p["border_strong"]};
-    }}
-    QFrame#GameListRow[selected="true"] {{
-        background-color: {p["nav_active_bg"]};
-        border: 1.5px solid {p["accent"]};
-    }}
-    QFrame#GameListRow[running="true"] {{
-        border: 1.5px solid {p["play"]};
     }}
 
     /* ProgressBar */

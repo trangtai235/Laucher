@@ -20,7 +20,6 @@ from ...models import GameLauncherApp
 from ...pixmap_cache import get_pixmap_cache
 from ...utils import format_relative_time
 from ..flow_layout import FlowLayout
-from ..theme import get_current_theme
 
 
 class _LauncherIconBox(QWidget):

@@ -16,6 +16,7 @@ _SENSITIVE_SETTING_KEYS = {
     "supabase_url",
     "device_id",
     "supabase_sync_hash",
+    "cloud_tombstones",
 }
 
 

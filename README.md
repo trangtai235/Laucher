@@ -1,4 +1,4 @@
-# Nexus Game Launcher (v0.3.0)
+# Nexus Game Launcher (v0.3.1)
 
 Trình quản lý & khởi chạy trò chơi tập trung cho laptop Windows — **siêu gọn nhẹ, cuộn mượt 500+ game**, 5 tông màu gaming đổi tức thì, tìm nhanh toàn cục kiểu Spotlight (`Alt+Space`), Game Mode tối ưu laptop, đồng bộ đám mây OneDrive/Google Drive, tự động quét game & launcher khác, và **tự động cập nhật theo GitHub Releases**.
 
@@ -37,6 +37,12 @@ pip install pyinstaller
 *(Nếu máy có cài Inno Setup 6, script sẽ xuất thêm `NexusGameLauncher-Setup-vX.Y.Z.exe` cùng Portable `.zip` và `SHA256SUMS.txt` tại `dist\release\`.)*
 
 ## Tính năng nổi bật
+- **Làm sạch mã nguồn & Tối ưu Supabase Gói Free (v0.3.1):**
+  - **Dọn sạch toàn bộ code thừa:** Gỡ bỏ `game_list_row.py`, lớp `GameCard` cũ, hàm `get_theme()`, QSS chết, 5 setting key legacy không còn dùng, bản sao trùng `SUPABASE_SCHEMA_SQL` (510 dòng) và toàn bộ import thừa; bổ sung exclude stdlib không dùng trong PyInstaller spec.
+  - **Tối ưu chuyên nghiệp cho Supabase Free Tier (`500 MB` DB / `1 GB` Storage):**
+    - **Đồng bộ xóa thật (`cloud_tombstones`):** Xóa game, thư mục hoặc launcher trên máy sẽ tự xóa bản ghi tương ứng trên Supabase khi đồng bộ — không bị "sống lại" và tiết kiệm dung lượng DB.
+    - **Đồng bộ `companion_apps` & `preferences`**, tự dọn danh sách thiết bị cũ (giữ 5 thiết bị gần nhất).
+    - **Kiểm soát dung lượng Storage chủ động:** Giới hạn Cloud Save ZIP tối ưu **`5 MB`/game**, thêm nút **`Xóa Save Cloud`** và **`Xóa ảnh`**, hiển thị dung lượng ước tính **`~XX KB Cloud`** trong hồ sơ, và dịch thông báo thân thiện khi project Free tạm ngủ (HTTP `540`).
 - **Tối ưu hiệu năng 60 FPS, Giao diện chuyên nghiệp & Hệ sinh thái Supabase toàn diện (v0.3.0):**
   - **Hiệu năng siêu mượt:** Cache ảnh không gọi lại `os.stat()` mỗi khung hình, vẽ lại đúng vùng ô thay đổi (`dirty rect`) khi di chuột/chọn game, cache text wrap & bảng màu, truy vấn O(1) & đếm bộ sưu tập 1 vòng trong `MainWindow`, `PRAGMA synchronous=NORMAL` + index lịch sử phiên chơi, giãn nhịp đọc Pin (mỗi 15 giây), TLS Keep-Alive pooling và dấu vân tay SHA-256 bỏ qua đồng bộ thừa khi thư viện chưa đổi.
   - **Giao diện gọn chuẩn laptop (`1320×720` / `1366×768`):** Tinh chỉnh `TopBar` thoáng hơn, `LauncherDock` gọn gàng hiện trọn 5–6 launcher không cắt mép, `DetailPanel` hiển thị đủ **8 nút thao tác** không cần cuộn, viền kính nhẹ trên thẻ game và `QToolTip` đồng bộ giao diện tối.

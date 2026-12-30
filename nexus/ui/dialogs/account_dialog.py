@@ -26,6 +26,7 @@ from ...database import GameDatabase
 from ...supabase_sync import (
     SupabaseSyncClient,
     compute_gamer_level,
+    estimate_cloud_footprint_kb,
     load_profile_from_db,
     load_session_from_db,
     save_session_to_db,
@@ -155,6 +156,9 @@ class _AccountWorker(QThread):
             elif self._action == "upload_avatar":
                 ok, msg, local_path = client.upload_avatar(self._db, Path(self._image_path))
                 self.done.emit(self._action, ok, msg, local_path)
+            elif self._action == "delete_avatar":
+                ok, msg = client.delete_avatar(self._db)
+                self.done.emit(self._action, ok, msg, None)
             elif self._action == "update_profile":
                 ok, msg, prof = client.update_profile(
                     self._db, self._display_name, self._avatar_color, self._bio
@@ -494,14 +498,27 @@ class AccountDialog(QDialog):
         meta_col.addWidget(self._prof_sync_badge)
         hero_row.addLayout(meta_col, 1)
 
+        av_btn_col = QVBoxLayout()
+        av_btn_col.setSpacing(4)
         self._btn_upload_avatar = QPushButton("Đổi ảnh")
         self._btn_upload_avatar.setObjectName("SecondaryButton")
         self._btn_upload_avatar.setCursor(Qt.PointingHandCursor)
-        self._btn_upload_avatar.setFixedHeight(30)
-        self._btn_upload_avatar.setStyleSheet("padding: 3px 10px; font-size: 11px;")
+        self._btn_upload_avatar.setFixedHeight(28)
+        self._btn_upload_avatar.setStyleSheet("padding: 2px 10px; font-size: 11px;")
         self._btn_upload_avatar.setToolTip("Tải ảnh đại diện (tự nén 128×128 JPEG ~10 KB lên Supabase Storage)")
         self._btn_upload_avatar.clicked.connect(self._on_pick_avatar_file)
-        hero_row.addWidget(self._btn_upload_avatar, 0, Qt.AlignVCenter)
+        av_btn_col.addWidget(self._btn_upload_avatar)
+
+        self._btn_delete_avatar = QPushButton("Xóa ảnh")
+        self._btn_delete_avatar.setObjectName("DangerButton")
+        self._btn_delete_avatar.setCursor(Qt.PointingHandCursor)
+        self._btn_delete_avatar.setFixedHeight(24)
+        self._btn_delete_avatar.setStyleSheet("padding: 1px 8px; font-size: 10px;")
+        self._btn_delete_avatar.setToolTip("Xóa ảnh đại diện khỏi Supabase Storage để tiết kiệm dung lượng Free")
+        self._btn_delete_avatar.clicked.connect(self._on_delete_avatar)
+        self._btn_delete_avatar.hide()
+        av_btn_col.addWidget(self._btn_delete_avatar)
+        hero_row.addLayout(av_btn_col)
         hl.addLayout(hero_row)
         lay.addWidget(hero_card)
 
@@ -672,7 +689,9 @@ class AccountDialog(QDialog):
 
     def _sync_avatar_circle(self, display_name: str) -> None:
         local_av = str(self.db.get_setting("account_avatar_local", "") or "").strip()
+        remote_av = str(self.db.get_setting("account_avatar_path", "") or "").strip()
         pm = _make_round_photo(local_av, 54)
+        self._btn_delete_avatar.setVisible(bool(pm is not None or remote_av))
         if pm is not None:
             self._avatar_circle.setPixmap(pm)
             self._avatar_circle.setText("")
@@ -729,7 +748,10 @@ class AccountDialog(QDialog):
         lv, pct = compute_gamer_level(total_sec)
         self._level_badge.setText(f"Lv.{lv}")
         self._level_badge.setToolTip(f"Tổng thời gian chơi: {total_sec / 3600:.1f} giờ • Tiến độ lên cấp: {pct}%")
-        self._lib_counts_lbl.setText(f"Thư viện hiện tại: {g_cnt} game  •  {f_cnt} thư mục  •  {s_cnt} phiên chơi")
+        kb = estimate_cloud_footprint_kb(self.db)
+        self._lib_counts_lbl.setText(
+            f"Thư viện: {g_cnt} game  •  {f_cnt} thư mục  •  {s_cnt} phiên chơi  (~{kb:.0f} KB Cloud)"
+        )
         self._stack.setCurrentIndex(1)
 
     def _set_busy(self, busy: bool) -> None:
@@ -739,6 +761,7 @@ class AccountDialog(QDialog):
             self._btn_auth_submit,
             self._btn_forgot,
             self._btn_upload_avatar,
+            self._btn_delete_avatar,
             self._btn_save_profile,
             self._btn_sync_now,
             self._btn_change_pw,
@@ -816,6 +839,9 @@ class AccountDialog(QDialog):
             image_path=fp,
         )
 
+    def _on_delete_avatar(self) -> None:
+        self._start_worker("delete_avatar", self._prof_status_lbl, "Đang xóa ảnh đại diện...")
+
     def _on_save_profile(self) -> None:
         disp = self._edit_display_name.text().strip()
         bio = self._edit_bio.text().strip()
@@ -889,7 +915,7 @@ class AccountDialog(QDialog):
             self._set_banner(self._prof_status_lbl, msg, "success" if ok else "error")
             if ok:
                 self._refresh_view()
-                if action in ("update_profile", "upload_avatar"):
+                if action in ("update_profile", "upload_avatar", "delete_avatar"):
                     self.account_changed.emit()
                 elif action == "sync":
                     self.account_changed.emit()

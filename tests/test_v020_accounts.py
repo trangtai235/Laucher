@@ -224,7 +224,8 @@ class TestV020Accounts(unittest.TestCase):
             _fake_resp(200, cloud_folders),
             _fake_resp(200, cloud_games),
             _fake_resp(200, cloud_sessions),
-            _fake_resp(200, []),
+            _fake_resp(200, []),  # launchers
+            _fake_resp(200, []),  # devices (prune)
         ]
         mock_post.return_value = _fake_resp(201, {})
 

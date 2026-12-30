@@ -1,4 +1,3 @@
-import json
 import os
 import tempfile
 import unittest
@@ -12,7 +11,7 @@ os.environ.setdefault("NEXUS_NO_HOTKEY", "1")
 from PyQt5.QtWidgets import QApplication
 
 from nexus.database import GameDatabase
-from nexus.launcher import GameLauncher, _apply_cpu_priority, _launch_companion_apps
+from nexus.launcher import _apply_cpu_priority, _launch_companion_apps
 from nexus.library_doctor import clean_orphan_cache_files, scan_library_health
 from nexus.models import Game, GameFolder
 from nexus.ui.dialogs.library_doctor_dialog import LibraryDoctorDialog
