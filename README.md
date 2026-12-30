@@ -1,4 +1,4 @@
-# Nexus Game Launcher (v0.0.5)
+# Nexus Game Launcher (v0.0.6)
 
 Trình quản lý & khởi chạy trò chơi tập trung cho laptop Windows — **siêu gọn nhẹ, cuộn mượt 500+ game**, 5 tông màu gaming đổi tức thì, tìm nhanh toàn cục kiểu Spotlight (`Alt+Space`), Game Mode tối ưu laptop, đồng bộ đám mây OneDrive/Google Drive, tự động quét game & launcher khác, và **tự động cập nhật theo GitHub Releases**.
 
@@ -10,7 +10,7 @@ Tải trực tiếp tại trang **[GitHub Releases](https://github.com/trangtai2
 
 ## Tự động cập nhật & Phát hành Release mới
 - **Kiểm tra & cập nhật trực tiếp trên app:** Bạn có thể mở hộp thoại cập nhật từ bất kỳ đâu:
-  - Nút **`Cập nhật vX.Y.Z`** ngay dưới mục **Cài đặt** trên thanh bên trái (tự đổi sang xanh ngọc **`Có bản mới`** khi có cập nhật).
+  - Dòng **`Phiên bản vX.Y.Z`** ngay dưới mục **Cài đặt** trên thanh bên trái — khi chưa có bản mới chỉ hiển thị phiên bản hiện tại gọn nhẹ, và tự chuyển sang xanh ngọc **`Cập nhật mới`** khi có bản mới (vẫn bấm vào để kiểm tra thủ công bất cứ lúc nào).
   - Nút xanh **`Cập nhật vX.Y.Z`** (hoặc **`Cập nhật (+N mới)`**) trên thanh công cụ trên cùng.
   - Mục **Cài đặt → Chung & Giao diện → Kiểm tra & Cập nhật**.
   - Menu chuột phải ở **Khay hệ thống (System Tray) → Kiểm tra cập nhật**.

@@ -295,7 +295,7 @@ class Sidebar(QWidget):
         self._btn_update.setObjectName("NavItem")
         self._btn_update.setCursor(Qt.PointingHandCursor)
         self._btn_update.setFixedHeight(36)
-        self._btn_update.setToolTip(f"Phiên bản hiện tại v{APP_VERSION} — bấm để kiểm tra & cập nhật trực tiếp")
+        self._btn_update.setToolTip(f"Phiên bản hiện tại v{APP_VERSION} — bấm để kiểm tra bản mới")
         self._btn_update.clicked.connect(self.update_clicked.emit)
 
         upd_row = QHBoxLayout(self._btn_update)
@@ -306,7 +306,7 @@ class Sidebar(QWidget):
         self._upd_dot.setAttribute(Qt.WA_TransparentForMouseEvents)
         upd_row.addWidget(self._upd_dot)
 
-        self._upd_lbl = QLabel("Cập nhật")
+        self._upd_lbl = QLabel("Phiên bản")
         self._upd_lbl.setAttribute(Qt.WA_TransparentForMouseEvents)
         upd_row.addWidget(self._upd_lbl, 1)
 
@@ -550,9 +550,10 @@ class Sidebar(QWidget):
     def _sync_update_style(self) -> None:
         theme = get_current_theme()
         if self._has_update:
+            self._upd_dot.show()
             self._upd_dot.setStyleSheet("background-color: #10B981; border-radius: 4px;")
-            self._upd_lbl.setText("Có bản mới")
-            self._upd_lbl.setStyleSheet("background: transparent; color: #34D399; font-weight: 700;")
+            self._upd_lbl.setText("Cập nhật mới")
+            self._upd_lbl.setStyleSheet("background: transparent; color: #34D399; font-weight: 700; font-size: 12px;")
             self._upd_pill.setText(self._upd_badge_text or "Mới")
             self._upd_pill.setStyleSheet(
                 "background-color: #0D2D22; color: #34D399; border: 1px solid #10B981; "
@@ -564,10 +565,10 @@ class Sidebar(QWidget):
                 "QPushButton#NavItem:hover { background-color: rgba(16, 185, 129, 0.18); }"
             )
         else:
-            self._upd_dot.setStyleSheet(f"background-color: {theme['text_muted']}; border-radius: 4px;")
-            self._upd_lbl.setText("Cập nhật")
+            self._upd_dot.hide()
+            self._upd_lbl.setText("Phiên bản")
             self._upd_lbl.setStyleSheet(
-                f"background: transparent; color: {theme['text_secondary']}; font-weight: 500;"
+                f"background: transparent; color: {theme['text_muted']}; font-weight: 500; font-size: 12px;"
             )
             self._upd_pill.setText(self._upd_badge_text or f"v{APP_VERSION}")
             self._upd_pill.setStyleSheet(
@@ -584,7 +585,7 @@ class Sidebar(QWidget):
         elif has_update:
             self._btn_update.setToolTip(f"Có bản cập nhật mới ({self._upd_badge_text}) — bấm để cập nhật ngay!")
         else:
-            self._btn_update.setToolTip(f"Phiên bản hiện tại v{APP_VERSION} — bấm để kiểm tra cập nhật")
+            self._btn_update.setToolTip(f"Phiên bản hiện tại v{APP_VERSION} — bấm để kiểm tra bản mới")
         self._sync_update_style()
 
     def refresh_theme(self) -> None:

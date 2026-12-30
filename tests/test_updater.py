@@ -315,12 +315,16 @@ class TestUpdaterAndPackaging(unittest.TestCase):
 
     def test_sidebar_and_topbar_update_badges(self):
         sb = Sidebar()
+        self.assertEqual(sb._upd_lbl.text(), "Phiên bản")
+        self.assertTrue(sb._upd_dot.isHidden())
         self.assertEqual(sb._upd_pill.text(), f"v{APP_VERSION}")
         sb.set_update_status(True, "v0.0.9")
-        self.assertEqual(sb._upd_lbl.text(), "Có bản mới")
+        self.assertEqual(sb._upd_lbl.text(), "Cập nhật mới")
+        self.assertFalse(sb._upd_dot.isHidden())
         self.assertEqual(sb._upd_pill.text(), "v0.0.9")
         sb.set_update_status(False, f"v{APP_VERSION}")
-        self.assertEqual(sb._upd_lbl.text(), "Cập nhật")
+        self.assertEqual(sb._upd_lbl.text(), "Phiên bản")
+        self.assertTrue(sb._upd_dot.isHidden())
         sb.close()
 
         tb = TopBar()
