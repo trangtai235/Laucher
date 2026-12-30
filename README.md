@@ -1,4 +1,4 @@
-# Nexus Game Launcher (v0.0.8)
+# Nexus Game Launcher (v0.0.9)
 
 Trình quản lý & khởi chạy trò chơi tập trung cho laptop Windows — **siêu gọn nhẹ, cuộn mượt 500+ game**, 5 tông màu gaming đổi tức thì, tìm nhanh toàn cục kiểu Spotlight (`Alt+Space`), Game Mode tối ưu laptop, đồng bộ đám mây OneDrive/Google Drive, tự động quét game & launcher khác, và **tự động cập nhật theo GitHub Releases**.
 
@@ -37,6 +37,12 @@ pip install pyinstaller
 *(Nếu máy có cài Inno Setup 6, script sẽ xuất thêm `NexusGameLauncher-Setup-vX.Y.Z.exe` cùng Portable `.zip` và `SHA256SUMS.txt` tại `dist\release\`.)*
 
 ## Tính năng nổi bật
+- **Siêu nhẹ & Tối ưu RAM cho máy yếu (v0.0.9):**
+  - **Chế độ Máy yếu (Siêu nhẹ — `Ultra-Lite`):** Bật 1 chạm ngay trên thanh bên (nút **`Siêu nhẹ`**) hoặc trong *Cài đặt → Hiệu năng*. Giới hạn cache ảnh **10 MB / 64 ảnh**, 1 luồng giải mã ảnh, cuộn nhanh không lọc nặng, tắt ảnh nền mờ/banner/tự tải ảnh lúc mở, giảm tần suất polling GPU/CPU/Gamepad.
+  - **Ngủ đông RAM tự động khi thu nhỏ xuống khay hệ thống:** Tự xả cache ảnh, ảnh nền, banner, bảng chi tiết, tối ưu bộ nhớ SQLite (`PRAGMA shrink_memory`) và trả RAM working-set về Windows — máy chạy game chỉ còn khoảng **~15–25 MB RAM** và **~0% CPU nền**.
+  - **Danh sách ảo hóa (`VirtualGameListView`):** Thay thế hoàn toàn kiểu tạo 1 widget cho mỗi dòng (tránh phình RAM hàng trăm MB khi xem danh sách nhiều game có ảnh bìa lớn), chỉ vẽ các dòng đang hiển thị bằng thumbnail LRU đúng kích thước.
+  - **Giải mã ảnh thông minh & SQLite nhẹ:** Dùng JPEG DCT `draft()`, lưu ảnh không kênh alpha ở định dạng `RGB888` (tiết kiệm 25% RAM), kiểm tra tệp ảnh nhanh bằng `os.stat` thay vì mở decode lúc nạp thư viện, lazy-load trang *Trình khởi chạy*, *Thống kê*, *Quick Palette*, và giới hạn cache SQLite 2 MB (`mmap_size=0`).
+  - **Hiển thị `Nexus RAM` trực tiếp & nút giải phóng RAM 1 chạm** ngay trên thanh bên và trong *Cài đặt → Hiệu năng*.
 - **Giao diện chuẩn Console (v0.0.8):** Ảnh nền **Wallpaper tùy chỉnh** kèm thanh chỉnh **Độ tối / Độ mờ** ngay trong Studio Màu sắc, Banner **"Tiếp tục chơi"** ở đầu trang *Tất cả game*, và chế độ **Toàn màn hình (`F11`)**.
 - **Sao lưu Save Game & Thư viện Ảnh chụp (v0.0.8):** Tự nén ZIP xoay vòng 5 bản save khi thoát game (có đồng bộ vào Cloud Sync), khôi phục 1 chạm an toàn (chặn zip-slip), và gallery xem ảnh chụp màn hình kèm Lightbox phóng to.
 - **Điều khiển bằng Tay cầm Xbox / XInput (v0.0.8):** Native `xinput1_4.dll` (0 pip) — D-Pad/Stick chọn game, `A` mở game, `B` quay lại, `Y` yêu thích, `LB/RB` chuyển mục & thư mục.

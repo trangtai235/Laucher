@@ -189,6 +189,10 @@ DEFAULT_SETTINGS = {
     "discord_rpc_enabled": True,
     "cloud_sync_enabled": False,
     "cloud_sync_dir": "",
+    "low_ram_mode": False,
+    "trim_ram_on_tray": True,
+    "pause_hardware_monitor": False,
+    "auto_fetch_art_on_startup": True,
 }
 
 CARD_SIZES = {

@@ -16,8 +16,8 @@ from PyQt5.QtWidgets import (
 )
 
 from ...config import LAUNCHER_CATEGORIES
-from ...icon_extractor import load_safe_pixmap
 from ...models import GameLauncherApp
+from ...pixmap_cache import get_pixmap_cache
 from ...utils import format_relative_time
 from ..flow_layout import FlowLayout
 from ..theme import get_current_theme
@@ -28,7 +28,8 @@ class _LauncherIconBox(QWidget):
         super().__init__(parent)
         self.app = app
         self.setFixedSize(52, 52)
-        self._pm = load_safe_pixmap(app.icon_path)
+        raw_pm = get_pixmap_cache().get_sync(app.icon_path, 40, 40) if app.icon_path else None
+        self._pm = raw_pm.scaled(36, 36, Qt.KeepAspectRatio, Qt.SmoothTransformation) if raw_pm is not None else None
 
     def paintEvent(self, event):
         painter = QPainter(self)
@@ -46,7 +47,7 @@ class _LauncherIconBox(QWidget):
         painter.drawPath(path)
 
         if self._pm is not None:
-            sc = self._pm.scaled(36, 36, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+            sc = self._pm
             painter.drawPixmap((self.width() - sc.width()) // 2, (self.height() - sc.height()) // 2, sc)
         else:
             painter.setFont(QFont("Segoe UI", 18, QFont.Bold))

@@ -46,6 +46,19 @@ excludes = [
     "PyQt5.QtLocation",
     "PyQt5.QtSensors",
     "PyQt5.QtSerialPort",
+    "PyQt5.QtPrintSupport",
+    "PyQt5.QtSvg",
+    "PyQt5.QtHelp",
+    "PyQt5.QtDBus",
+    "PyQt5.QtWebChannel",
+    "PyQt5.QtWebEngineCore",
+    "PyQt5.QtWebEngineWidgets",
+    "PyQt5.QtQuickWidgets",
+    "PyQt5.QtMultimediaWidgets",
+    "PyQt5.QtXml",
+    "unittest",
+    "pydoc",
+    "doctest",
 ]
 
 a = Analysis(

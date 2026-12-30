@@ -1,4 +1,5 @@
 import ctypes
+import gc
 import os
 import re
 import subprocess
@@ -45,17 +46,38 @@ def should_apply_power_boost(
     return True
 
 
+def get_process_memory_mb() -> float:
+    try:
+        return round(psutil.Process().memory_info().rss / (1024 * 1024), 1)
+    except Exception:
+        return 0.0
+
+
 def trim_process_memory() -> bool:
     """Release unused working-set memory pages back to Windows safely."""
+    try:
+        gc.collect()
+    except Exception:
+        pass
+    ok_ws = False
+    ok_empty = False
     try:
         kernel32 = ctypes.windll.kernel32
         kernel32.GetCurrentProcess.restype = ctypes.c_void_p
         kernel32.SetProcessWorkingSetSize.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_size_t]
         kernel32.SetProcessWorkingSetSize.restype = ctypes.c_int
         handle = kernel32.GetCurrentProcess()
-        return bool(kernel32.SetProcessWorkingSetSize(handle, ctypes.c_size_t(-1), ctypes.c_size_t(-1)))
+        ok_ws = bool(kernel32.SetProcessWorkingSetSize(handle, ctypes.c_size_t(-1), ctypes.c_size_t(-1)))
+        try:
+            psapi = ctypes.windll.psapi
+            psapi.EmptyWorkingSet.argtypes = [ctypes.c_void_p]
+            psapi.EmptyWorkingSet.restype = ctypes.c_int
+            ok_empty = bool(psapi.EmptyWorkingSet(handle))
+        except Exception:
+            pass
     except Exception:
         return False
+    return ok_ws or ok_empty
 
 
 def _run_powercfg(args: list[str], timeout: float = 5.0) -> tuple[bool, str]:

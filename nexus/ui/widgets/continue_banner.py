@@ -5,8 +5,8 @@ from PyQt5.QtGui import QColor, QFont, QLinearGradient, QPainter, QPainterPath, 
 from PyQt5.QtWidgets import QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
 from ...config import get_platform_info
-from ...icon_extractor import load_safe_pixmap
 from ...models import Game
+from ...pixmap_cache import get_pixmap_cache
 from ...utils import format_playtime, format_relative_time
 from ..theme import get_current_theme
 from .game_card import deterministic_palette
@@ -29,6 +29,8 @@ class ContinuePlayingBanner(QWidget):
         self.setFixedHeight(104)
         self._game: Optional[Game] = None
         self._bg_pm: Optional[QPixmap] = None
+        self._scaled_bg: Optional[QPixmap] = None
+        self._scaled_bg_size: Optional[tuple[int, int]] = None
         self._badge_text = "TIẾP TỤC CHƠI"
 
         lay = QHBoxLayout(self)
@@ -81,13 +83,21 @@ class ContinuePlayingBanner(QWidget):
         btn_close.clicked.connect(self.dismissed.emit)
         lay.addWidget(btn_close, 0, Qt.AlignTop)
 
+    def release_memory(self) -> None:
+        self._bg_pm = None
+        self._scaled_bg = None
+        self._scaled_bg_size = None
+
     def set_game(self, game: Optional[Game], is_recent: bool = True) -> None:
         self._game = game
         if game is None:
-            self._bg_pm = None
+            self.release_memory()
             self.hide()
             return
-        self._bg_pm = load_safe_pixmap(game.hero_path) or load_safe_pixmap(game.cover_path)
+        art_src = game.hero_path or game.cover_path
+        self._bg_pm = get_pixmap_cache().get_sync(art_src, 680, 112) if art_src else None
+        self._scaled_bg = None
+        self._scaled_bg_size = None
         self._badge_text = "TIẾP TỤC CHƠI" if is_recent else "NỔI BẬT"
         self._badge_lbl.setText(self._badge_text)
         self._btn_play.setText("▶  CHƠI TIẾP" if is_recent else "▶  CHƠI NGAY")
@@ -122,10 +132,12 @@ class ContinuePlayingBanner(QWidget):
         p.setClipPath(clip)
 
         if self._bg_pm is not None:
-            scaled = self._bg_pm.scaled(
-                int(outer.width()), int(outer.height()), Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation
-            )
-            sx = (scaled.width() - int(outer.width())) // 2
+            ow, oh = int(outer.width()), int(outer.height())
+            if self._scaled_bg is None or self._scaled_bg_size != (ow, oh):
+                self._scaled_bg = self._bg_pm.scaled(ow, oh, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
+                self._scaled_bg_size = (ow, oh)
+            scaled = self._scaled_bg
+            sx = (scaled.width() - ow) // 2
             sy = max(0, int((scaled.height() - outer.height()) * 0.30))
             p.drawPixmap(outer, scaled, QRectF(sx, sy, outer.width(), outer.height()))
         else:

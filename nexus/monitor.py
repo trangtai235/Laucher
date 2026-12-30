@@ -11,8 +11,10 @@ class SystemMonitor(QObject):
 
     def __init__(self, interval_ms: int = 3000, parent: Optional[QObject] = None):
         super().__init__(parent)
+        self._enabled = True
+        self._proc = psutil.Process()
         self._timer = QTimer(self)
-        self._timer.setInterval(interval_ms)
+        self._timer.setInterval(max(1000, int(interval_ms)))
         self._timer.timeout.connect(self.sample)
         # Prime cpu_percent baseline so first real sample is meaningful
         try:
@@ -20,7 +22,19 @@ class SystemMonitor(QObject):
         except Exception:
             pass
 
+    def set_interval(self, interval_ms: int) -> None:
+        self._timer.setInterval(max(1000, int(interval_ms)))
+
+    def set_enabled(self, enabled: bool) -> None:
+        self._enabled = bool(enabled)
+        if self._enabled:
+            self.start()
+        else:
+            self.stop()
+
     def start(self) -> None:
+        if not self._enabled:
+            return
         self.sample()
         if not self._timer.isActive():
             self._timer.start()
@@ -49,5 +63,9 @@ class SystemMonitor(QObject):
                 stats.battery_plugged = bool(batt.power_plugged)
         except Exception:
             pass
+        try:
+            stats.app_ram_mb = round(self._proc.memory_info().rss / (1024 * 1024), 1)
+        except Exception:
+            stats.app_ram_mb = 0.0
         self.stats_updated.emit(stats)
         return stats

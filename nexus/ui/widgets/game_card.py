@@ -73,10 +73,18 @@ _KNOWN_BRAND_STYLES = {
 }
 
 
+_FONT_CACHE: dict[tuple[int, bool], QFont] = {}
+
+
 def _make_px_font(px: int, bold: bool = False) -> QFont:
+    key = (int(px), bool(bold))
+    cached = _FONT_CACHE.get(key)
+    if cached is not None:
+        return cached
     f = QFont("Segoe UI")
-    f.setPixelSize(px)
-    f.setWeight(QFont.Bold if bold else QFont.Normal)
+    f.setPixelSize(key[0])
+    f.setWeight(QFont.Bold if key[1] else QFont.Normal)
+    _FONT_CACHE[key] = f
     return f
 
 
@@ -191,6 +199,7 @@ def paint_game_card_to_painter(
     icon_pm: Optional[QPixmap] = None,
     folder_colors: Optional[list[str]] = None,
     multi_checked: bool = False,
+    fast_render: bool = False,
 ) -> None:
     """Shared DPI-proof renderer used by both GameCard widget and VirtualGameGridView delegate."""
     theme = get_current_theme()
@@ -204,7 +213,7 @@ def paint_game_card_to_painter(
 
     painter.save()
     painter.setRenderHint(QPainter.Antialiasing, True)
-    painter.setRenderHint(QPainter.SmoothPixmapTransform, True)
+    painter.setRenderHint(QPainter.SmoothPixmapTransform, not fast_render)
 
     clip = QPainterPath()
     clip.addRoundedRect(inner, radius, radius)
@@ -260,12 +269,13 @@ def paint_game_card_to_painter(
         grad.setColorAt(1.0, QColor(c2))
         painter.fillRect(inner, grad)
 
-        rad = QRadialGradient(x0 + w * 0.5, y0 + h * 0.36, w * 0.62)
-        ac = QColor(c_acc)
-        ac.setAlpha(82)
-        rad.setColorAt(0.0, ac)
-        rad.setColorAt(1.0, QColor(0, 0, 0, 0))
-        painter.fillRect(inner, rad)
+        if not fast_render:
+            rad = QRadialGradient(x0 + w * 0.5, y0 + h * 0.36, w * 0.62)
+            ac = QColor(c_acc)
+            ac.setAlpha(82)
+            rad.setColorAt(0.0, ac)
+            rad.setColorAt(1.0, QColor(0, 0, 0, 0))
+            painter.fillRect(inner, rad)
 
         cx, cy = x0 + w * 0.5, y0 + h * 0.36
         r_ped = min(w * 0.28, 50)

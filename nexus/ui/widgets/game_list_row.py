@@ -6,8 +6,8 @@ from PyQt5.QtGui import QColor, QCursor, QDrag, QFont, QLinearGradient, QPainter
 from PyQt5.QtWidgets import QApplication, QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
 from ...config import get_platform_info
-from ...icon_extractor import load_safe_pixmap
 from ...models import Game
+from ...pixmap_cache import get_pixmap_cache
 from ...utils import format_elapsed_clock, format_playtime, format_relative_time
 from .game_card import GAME_DRAG_MIME, _initials, deterministic_palette, make_game_drag_pixmap
 
@@ -17,7 +17,7 @@ class _ThumbWidget(QWidget):
         super().__init__(parent)
         self.game = game
         self.setFixedSize(46, 54)
-        self._pm: Optional[QPixmap] = load_safe_pixmap(game.cover_path) or load_safe_pixmap(game.icon_path)
+        self._pm: Optional[QPixmap] = get_pixmap_cache().get_sync(game.cover_path or game.icon_path, 46, 54)
 
     def paintEvent(self, event):
         painter = QPainter(self)

@@ -151,6 +151,8 @@ class Sidebar(QWidget):
     delete_folder_requested = pyqtSignal(int)
     move_folder_requested = pyqtSignal(int, int)      # folder_id, delta (-1 up, +1 down)
     game_dropped_on_folder = pyqtSignal(int, int)     # game_id, folder_id
+    low_ram_toggled = pyqtSignal(bool)
+    trim_ram_clicked = pyqtSignal()
 
     def __init__(self, parent: Optional[QWidget] = None):
         super().__init__(parent)
@@ -160,6 +162,10 @@ class Sidebar(QWidget):
         self._active_key: tuple[str, object] = ("collection", "all")
         self._has_update = False
         self._upd_badge_text = f"v{APP_VERSION}"
+        self._last_cpu_color = ""
+        self._last_ram_color = ""
+        self._last_batt_color = ""
+        self._monitor_paused = False
 
         root = QVBoxLayout(self)
         root.setContentsMargins(12, 16, 12, 14)
@@ -325,9 +331,23 @@ class Sidebar(QWidget):
         mon_layout.setContentsMargins(12, 10, 12, 10)
         mon_layout.setSpacing(6)
 
+        mon_hdr = QHBoxLayout()
+        mon_hdr.setContentsMargins(0, 0, 0, 0)
+        mon_hdr.setSpacing(6)
         mon_title = QLabel("HỆ THỐNG LAPTOP")
         mon_title.setStyleSheet("font-size: 10px; font-weight: 700; color: #64748B; letter-spacing: 0.6px;")
-        mon_layout.addWidget(mon_title)
+        mon_hdr.addWidget(mon_title)
+        mon_hdr.addStretch()
+
+        self._btn_lite = QPushButton("Siêu nhẹ")
+        self._btn_lite.setCheckable(True)
+        self._btn_lite.setCursor(Qt.PointingHandCursor)
+        self._btn_lite.setFixedHeight(20)
+        self._btn_lite.setToolTip("Chế độ Máy yếu: giảm tối đa RAM & CPU nền, tắt ảnh nền mờ")
+        self._btn_lite.toggled.connect(self._on_lite_toggled)
+        mon_hdr.addWidget(self._btn_lite)
+        self._sync_lite_btn_style(False)
+        mon_layout.addLayout(mon_hdr)
 
         # CPU row
         cpu_row = QHBoxLayout()
@@ -358,6 +378,24 @@ class Sidebar(QWidget):
         self._batt_val = self._tiny_val("—")
         batt_row.addWidget(self._batt_val)
         mon_layout.addWidget(self._batt_row_widget)
+
+        # Live Nexus RAM readout & 1-click trim
+        app_ram_row = QHBoxLayout()
+        app_ram_row.setContentsMargins(0, 2, 0, 0)
+        app_ram_row.addWidget(self._tiny_lbl("Nexus RAM"))
+        app_ram_row.addStretch()
+        self._btn_app_ram = QPushButton("— MB")
+        self._btn_app_ram.setObjectName("GhostButton")
+        self._btn_app_ram.setCursor(Qt.PointingHandCursor)
+        self._btn_app_ram.setFixedHeight(20)
+        self._btn_app_ram.setToolTip("RAM thực tế Nexus đang dùng — bấm để giải phóng RAM ngay!")
+        self._btn_app_ram.setStyleSheet(
+            "QPushButton { font-size: 11px; color: #34D399; font-weight: 700; padding: 0px 4px; border: none; }"
+            "QPushButton:hover { color: #6EE7B7; text-decoration: underline; }"
+        )
+        self._btn_app_ram.clicked.connect(self.trim_ram_clicked.emit)
+        app_ram_row.addWidget(self._btn_app_ram)
+        mon_layout.addLayout(app_ram_row)
 
         root.addWidget(mon_card)
 
@@ -519,24 +557,69 @@ class Sidebar(QWidget):
             self._tag_layout.addWidget(btn)
             self._buttons.append(btn)
 
+    def _on_lite_toggled(self, checked: bool) -> None:
+        self._sync_lite_btn_style(checked)
+        self.low_ram_toggled.emit(checked)
+
+    def _sync_lite_btn_style(self, active: bool) -> None:
+        if active:
+            self._btn_lite.setStyleSheet(
+                "QPushButton { background-color: rgba(16, 185, 129, 0.20); color: #34D399; "
+                "border: 1px solid #10B981; border-radius: 9px; font-size: 10px; font-weight: 700; padding: 0px 8px; }"
+                "QPushButton:hover { background-color: rgba(16, 185, 129, 0.30); }"
+            )
+        else:
+            self._btn_lite.setStyleSheet(
+                "QPushButton { background-color: #162033; color: #94A3B8; "
+                "border: 1px solid #2A3752; border-radius: 9px; font-size: 10px; font-weight: 600; padding: 0px 8px; }"
+                "QPushButton:hover { color: #E2E8F0; border-color: #38BDF8; }"
+            )
+
+    def set_low_ram_mode(self, enabled: bool) -> None:
+        self._btn_lite.blockSignals(True)
+        self._btn_lite.setChecked(bool(enabled))
+        self._btn_lite.blockSignals(False)
+        self._sync_lite_btn_style(bool(enabled))
+
+    def set_monitor_paused(self, paused: bool) -> None:
+        self._monitor_paused = bool(paused)
+        if self._monitor_paused:
+            self._cpu_val.setText("Tắt")
+            self._ram_val.setText("Tiết kiệm")
+            self._cpu_bar.setValue(0)
+            self._ram_bar.setValue(0)
+            self._batt_row_widget.hide()
+
+    def update_app_ram(self, ram_mb: float) -> None:
+        if ram_mb > 0:
+            self._btn_app_ram.setText(f"{int(round(ram_mb))} MB")
+
     def update_system_stats(self, stats: SystemStats) -> None:
+        if stats.app_ram_mb > 0:
+            self.update_app_ram(stats.app_ram_mb)
+        if self._monitor_paused:
+            return
         cpu = int(round(stats.cpu_percent))
         ram = int(round(stats.ram_percent))
         self._cpu_val.setText(f"{cpu}%")
         self._cpu_bar.setValue(max(0, min(100, cpu)))
         cpu_color = "#EF4444" if cpu >= 85 else ("#F59E0B" if cpu >= 65 else "#38BDF8")
-        self._cpu_bar.setStyleSheet(
-            f"QProgressBar {{ background-color: #0B0F17; border: none; border-radius: 2px; }}"
-            f"QProgressBar::chunk {{ background-color: {cpu_color}; border-radius: 2px; }}"
-        )
+        if cpu_color != self._last_cpu_color:
+            self._last_cpu_color = cpu_color
+            self._cpu_bar.setStyleSheet(
+                f"QProgressBar {{ background-color: #0B0F17; border: none; border-radius: 2px; }}"
+                f"QProgressBar::chunk {{ background-color: {cpu_color}; border-radius: 2px; }}"
+            )
 
         self._ram_val.setText(f"{stats.ram_used_gb:.1f}/{stats.ram_total_gb:.0f}G")
         self._ram_bar.setValue(max(0, min(100, ram)))
         ram_color = "#EF4444" if ram >= 88 else ("#F59E0B" if ram >= 72 else "#818CF8")
-        self._ram_bar.setStyleSheet(
-            f"QProgressBar {{ background-color: #0B0F17; border: none; border-radius: 2px; }}"
-            f"QProgressBar::chunk {{ background-color: {ram_color}; border-radius: 2px; }}"
-        )
+        if ram_color != self._last_ram_color:
+            self._last_ram_color = ram_color
+            self._ram_bar.setStyleSheet(
+                f"QProgressBar {{ background-color: #0B0F17; border: none; border-radius: 2px; }}"
+                f"QProgressBar::chunk {{ background-color: {ram_color}; border-radius: 2px; }}"
+            )
 
         if stats.battery_percent is None:
             self._batt_row_widget.hide()
@@ -545,7 +628,9 @@ class Sidebar(QWidget):
             status = " (Đang sạc)" if stats.battery_plugged else ""
             self._batt_val.setText(f"{stats.battery_percent}%{status}")
             bcolor = "#EF4444" if (stats.battery_percent <= 20 and not stats.battery_plugged) else "#34D399"
-            self._batt_val.setStyleSheet(f"font-size: 11px; color: {bcolor}; font-weight: 700;")
+            if bcolor != self._last_batt_color:
+                self._last_batt_color = bcolor
+                self._batt_val.setStyleSheet(f"font-size: 11px; color: {bcolor}; font-weight: 700;")
 
     def _sync_update_style(self) -> None:
         theme = get_current_theme()

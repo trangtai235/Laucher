@@ -13,13 +13,13 @@ from PyQt5.QtWidgets import (
     QWidget,
 )
 
-from ...icon_extractor import load_safe_pixmap
 from ...models import GameLauncherApp
+from ...pixmap_cache import get_pixmap_cache
 from ..theme import get_current_theme
 
 
 def _make_badge_icon(app: GameLauncherApp, size: int = 22) -> QPixmap:
-    pm = load_safe_pixmap(app.icon_path)
+    pm = get_pixmap_cache().get_sync(app.icon_path, 24, 24) if app.icon_path else None
     if pm is not None:
         return pm.scaled(size, size, Qt.KeepAspectRatio, Qt.SmoothTransformation)
     out = QPixmap(size, size)

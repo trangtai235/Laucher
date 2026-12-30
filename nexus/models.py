@@ -95,6 +95,7 @@ class SystemStats:
     ram_total_gb: float = 0.0
     battery_percent: Optional[int] = None
     battery_plugged: Optional[bool] = None
+    app_ram_mb: float = 0.0
 
 
 @dataclass

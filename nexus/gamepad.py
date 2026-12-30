@@ -86,37 +86,56 @@ class XInputGamepadController(QObject):
         super().__init__(parent)
         self._lib = _load_xinput_dll()
         self._enabled = True
+        self._window_visible = True
+        self._low_power = False
         self._connected = False
         self._prev: dict = {"dx": 0, "dy": 0, "a": False, "b": False, "y": False, "lb": False, "rb": False}
         self._last_nav_repeat = 0.0
 
         self._timer = QTimer(self)
-        self._timer.setInterval(120)
+        self._timer.setInterval(2000)
         self._timer.timeout.connect(self._poll)
+
+    def _idle_interval_ms(self) -> int:
+        return 4000 if self._low_power else 2000
+
+    def _sync_timer(self) -> None:
+        should_run = bool(self._enabled and self._window_visible and self._lib is not None)
+        if should_run:
+            self._timer.setInterval(65 if self._connected else self._idle_interval_ms())
+            if not self._timer.isActive():
+                self._timer.start()
+        else:
+            self._timer.stop()
 
     def is_available(self) -> bool:
         return self._lib is not None
 
     def set_enabled(self, enabled: bool) -> None:
         self._enabled = bool(enabled)
-        if self._enabled and self._lib is not None:
-            if not self._timer.isActive():
-                self._timer.start()
-        else:
-            self._timer.stop()
+        self._sync_timer()
+
+    def set_window_visible(self, visible: bool) -> None:
+        self._window_visible = bool(visible)
+        self._sync_timer()
+
+    def set_low_power(self, low_power: bool) -> None:
+        self._low_power = bool(low_power)
+        if not self._connected:
+            self._timer.setInterval(self._idle_interval_ms())
 
     def stop(self) -> None:
         self._timer.stop()
 
     def _poll(self) -> None:
-        if not self._enabled or self._lib is None:
+        if not self._enabled or not self._window_visible or self._lib is None:
             return
         state = _XINPUT_STATE()
         res = self._lib.XInputGetState(0, ctypes.byref(state))
         connected = (res == 0)
         if connected != self._connected:
             self._connected = connected
-            self._timer.setInterval(65 if connected else 180)
+            self._timer.setInterval(65 if connected else self._idle_interval_ms())
             self.connection_changed.emit(connected)
         if not connected:
             return

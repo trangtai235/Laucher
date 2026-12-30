@@ -16,6 +16,9 @@ class GameDatabase:
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA journal_mode=WAL;")
         self._conn.execute("PRAGMA foreign_keys=ON;")
+        self._conn.execute("PRAGMA cache_size=-2000;")
+        self._conn.execute("PRAGMA mmap_size=0;")
+        self._conn.execute("PRAGMA temp_store=MEMORY;")
         self._init_schema()
 
     def _init_schema(self) -> None:
@@ -125,6 +128,12 @@ class GameDatabase:
                 self._conn.execute("ALTER TABLE games ADD COLUMN save_dir TEXT DEFAULT ''")
             if "screenshots_dir" not in cols:
                 self._conn.execute("ALTER TABLE games ADD COLUMN screenshots_dir TEXT DEFAULT ''")
+
+    def optimize_memory(self) -> None:
+        try:
+            self._conn.execute("PRAGMA shrink_memory;")
+        except Exception:
+            pass
 
     def close(self) -> None:
         try:

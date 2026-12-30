@@ -314,10 +314,28 @@ def main():
     tw_dlg.grab().save(str(OUT_DIR / "ui_v008_theme_wallpaper.png"))
     tw_dlg.close()
 
+    # v0.0.9 Virtualized List View + Ultra-Lite Mode + Upgraded Settings Perf Tab
+    win._on_view_mode_changed("list")
+    get_pixmap_cache().get_sync(bright_gta, 46, 54)
+    pump(app, 14)
+    win.grab().save(str(OUT_DIR / "ui_v009_list_virtual.png"))
+
+    win._on_view_mode_changed("grid")
+    win._on_low_ram_toggled(True)
+    get_pixmap_cache().get_sync(bright_gta, 184, 276)
+    pump(app, 14)
+    win.grab().save(str(OUT_DIR / "ui_v009_ultralite_main.png"))
+
+    sd_v009 = SettingsDialog(db, initial_tab=1, parent=win)
+    sd_v009.show()
+    pump(app, 12)
+    sd_v009.grab().save(str(OUT_DIR / "ui_v009_settings_perf.png"))
+    sd_v009.close()
+
     win._force_quit = True
     win._cleanup_resources()
     tmp_data.cleanup()
-    print("Rendered v0.0.8 screenshots to:", OUT_DIR)
+    print("Rendered v0.0.9 screenshots to:", OUT_DIR)
 
 
 if __name__ == "__main__":

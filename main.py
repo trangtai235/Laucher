@@ -68,7 +68,6 @@ def main() -> int:
     app = QApplication(sys.argv)
     app.setApplicationName(APP_NAME)
     app.setQuitOnLastWindowClosed(False)
-    app.setStyleSheet(get_stylesheet())
 
     ensure_directories()
     _, ico_path = ensure_app_icons(ASSETS_DIR)

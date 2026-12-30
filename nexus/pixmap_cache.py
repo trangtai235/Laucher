@@ -4,14 +4,20 @@ from pathlib import Path
 from typing import Optional
 
 from PIL import Image
-from PyQt5.QtCore import QObject, QRunnable, Qt, QThreadPool, pyqtSignal
-from PyQt5.QtGui import QImage, QPixmap
+from PyQt5.QtCore import QObject, QRunnable, QThreadPool, pyqtSignal
+from PyQt5.QtGui import QImage, QPixmap, QPixmapCache
 
 _MIN_FILE_BYTES = 64
 _MIN_DIM = 16
 
 
-def _decode_scaled_qimage(path_str: str, target_w: int, target_h: int) -> Optional[QImage]:
+def _decode_scaled_qimage(
+    path_str: str,
+    target_w: int,
+    target_h: int,
+    scale_factor: float = 1.2,
+    fast_resample: bool = False,
+) -> Optional[QImage]:
     try:
         p = Path(path_str)
         if not p.is_file() or p.stat().st_size < _MIN_FILE_BYTES:
@@ -20,58 +26,96 @@ def _decode_scaled_qimage(path_str: str, target_w: int, target_h: int) -> Option
             w, h = im.size
             if w < _MIN_DIM or h < _MIN_DIM:
                 return None
-            # Keep generous 2x cap for crisp HiDPI scaling without wasting RAM
-            cap_w = max(64, int(target_w * 1.6))
-            cap_h = max(64, int(target_h * 1.6))
-            rgba = im.convert("RGBA")
-            if rgba.width > cap_w or rgba.height > cap_h:
-                rgba.thumbnail((cap_w, cap_h), Image.Resampling.LANCZOS)
-            raw = rgba.tobytes("raw", "RGBA")
-            return QImage(raw, rgba.width, rgba.height, rgba.width * 4, QImage.Format_RGBA8888).copy()
+            cap_w = max(48, int(round(target_w * scale_factor)))
+            cap_h = max(48, int(round(target_h * scale_factor)))
+            if im.format == "JPEG" and (w > cap_w or h > cap_h):
+                im.draft("RGB", (cap_w, cap_h))
+            has_alpha = im.mode in ("RGBA", "LA") or (im.mode == "P" and "transparency" in im.info)
+            work = im
+            if has_alpha:
+                if work.mode != "RGBA":
+                    work = work.convert("RGBA")
+            elif work.mode != "RGB":
+                work = work.convert("RGB")
+            if work.width > cap_w or work.height > cap_h:
+                resample = Image.Resampling.BILINEAR if fast_resample else Image.Resampling.LANCZOS
+                work.thumbnail((cap_w, cap_h), resample)
+            if has_alpha:
+                raw = work.tobytes("raw", "RGBA")
+                return QImage(raw, work.width, work.height, work.width * 4, QImage.Format_RGBA8888).copy()
+            raw = work.tobytes("raw", "RGB")
+            return QImage(raw, work.width, work.height, work.width * 3, QImage.Format_RGB888).copy()
     except Exception:
         return None
 
 
 class _DecodeSignals(QObject):
-    finished = pyqtSignal(tuple, str, object)  # cache_key, path_str, QImage | None
+    finished = pyqtSignal(int, tuple, str, object)  # generation, cache_key, path_str, QImage | None
 
 
 class _DecodeTask(QRunnable):
-    def __init__(self, key: tuple, path_str: str, target_w: int, target_h: int, signals: _DecodeSignals):
+    def __init__(
+        self,
+        generation: int,
+        key: tuple,
+        path_str: str,
+        target_w: int,
+        target_h: int,
+        scale_factor: float,
+        fast_resample: bool,
+        signals: _DecodeSignals,
+    ):
         super().__init__()
+        self.generation = generation
         self.key = key
         self.path_str = path_str
         self.target_w = target_w
         self.target_h = target_h
+        self.scale_factor = scale_factor
+        self.fast_resample = fast_resample
         self.signals = signals
 
     def run(self):
-        qimg = _decode_scaled_qimage(self.path_str, self.target_w, self.target_h)
+        qimg = _decode_scaled_qimage(
+            self.path_str,
+            self.target_w,
+            self.target_h,
+            scale_factor=self.scale_factor,
+            fast_resample=self.fast_resample,
+        )
         try:
-            self.signals.finished.emit(self.key, self.path_str, qimg)
+            self.signals.finished.emit(self.generation, self.key, self.path_str, qimg)
         except RuntimeError:
             pass
 
 
 class PixmapCache(QObject):
-    """Bounded LRU scaled QPixmap cache with off-thread Pillow decoding."""
+    """Bounded LRU scaled QPixmap cache with low-RAM DCT downscaling and off-thread decoding."""
 
     image_ready = pyqtSignal(str)
 
     def __init__(
         self,
-        max_bytes: int = 48 * 1024 * 1024,
-        max_items: int = 260,
+        max_bytes: int = 24 * 1024 * 1024,
+        max_items: int = 140,
+        scale_factor: float = 1.2,
+        max_threads: int = 2,
+        fast_resample: bool = False,
         parent: Optional[QObject] = None,
     ):
         super().__init__(parent)
         self._max_bytes = max_bytes
         self._max_items = max_items
+        self._scale_factor = scale_factor
+        self._fast_resample = fast_resample
+        self._low_ram = False
+        self._generation = 0
         self._entries: OrderedDict[tuple, tuple[QPixmap, int]] = OrderedDict()
         self._total_bytes = 0
         self._inflight: set[tuple] = set()
         self._failed: set[tuple] = set()
-        self._pool = QThreadPool.globalInstance()
+        self._pool = QThreadPool(self)
+        self._pool.setMaxThreadCount(max(1, int(max_threads)))
         self._signals = _DecodeSignals(self)
         self._signals.finished.connect(self._on_decoded)
 
@@ -87,8 +131,29 @@ class PixmapCache(QObject):
         except OSError:
             return None
 
+    def configure(self, low_ram: bool = False) -> None:
+        self._low_ram = bool(low_ram)
+        old_scale = self._scale_factor
+        if self._low_ram:
+            self._max_bytes = 10 * 1024 * 1024
+            self._max_items = 64
+            self._scale_factor = 1.0
+            self._fast_resample = True
+            self._pool.setMaxThreadCount(1)
+        else:
+            self._max_bytes = 24 * 1024 * 1024
+            self._max_items = 140
+            self._scale_factor = 1.2
+            self._fast_resample = False
+            self._pool.setMaxThreadCount(2)
+        if old_scale != self._scale_factor:
+            self.clear()
+        else:
+            self._evict()
+
     def _put(self, key: tuple, pm: QPixmap) -> None:
-        size_bytes = pm.width() * pm.height() * 4
+        bpp = 4 if pm.hasAlphaChannel() else 3
+        size_bytes = pm.width() * pm.height() * bpp
         if key in self._entries:
             _, old_bytes = self._entries.pop(key)
             self._total_bytes -= old_bytes
@@ -101,7 +166,9 @@ class PixmapCache(QObject):
             _, (_, b) = self._entries.popitem(last=False)
             self._total_bytes = max(0, self._total_bytes - b)
 
-    def _on_decoded(self, key: tuple, path_str: str, qimg) -> None:
+    def _on_decoded(self, gen: int, key: tuple, path_str: str, qimg) -> None:
+        if gen != self._generation:
+            return
         self._inflight.discard(key)
         if qimg is None or qimg.isNull():
             self._failed.add(key)
@@ -122,7 +189,13 @@ class PixmapCache(QObject):
         if key in self._entries:
             self._entries.move_to_end(key)
             return self._entries[key][0]
-        qimg = _decode_scaled_qimage(path_str, target_w, target_h)
+        qimg = _decode_scaled_qimage(
+            path_str,
+            target_w,
+            target_h,
+            scale_factor=self._scale_factor,
+            fast_resample=self._fast_resample,
+        )
         if qimg is None or qimg.isNull():
             self._failed.add(key)
             return None
@@ -144,7 +217,16 @@ class PixmapCache(QObject):
             return self._entries[key][0]
         if key not in self._inflight:
             self._inflight.add(key)
-            task = _DecodeTask(key, path_str, target_w, target_h, self._signals)
+            task = _DecodeTask(
+                self._generation,
+                key,
+                path_str,
+                target_w,
+                target_h,
+                self._scale_factor,
+                self._fast_resample,
+                self._signals,
+            )
             self._pool.start(task)
         return None
 
@@ -165,16 +247,25 @@ class PixmapCache(QObject):
             self._total_bytes = max(0, self._total_bytes - b)
 
     def clear(self) -> None:
+        self._generation += 1
         self._entries.clear()
         self._failed.clear()
+        self._inflight.clear()
         self._total_bytes = 0
+        try:
+            QPixmapCache.clear()
+        except Exception:
+            pass
 
     def stats(self) -> dict:
         return {
             "count": len(self._entries),
             "bytes": self._total_bytes,
             "mb": round(self._total_bytes / (1024 * 1024), 2),
+            "max_mb": round(self._max_bytes / (1024 * 1024), 1),
+            "max_items": self._max_items,
             "inflight": len(self._inflight),
+            "low_ram": self._low_ram,
         }
 
 

@@ -105,7 +105,7 @@ class GameCardDelegate(QStyledItemDelegate):
         cover_pm = cache.get_or_request(game.cover_path, cw, ch) if game.cover_path else None
         icon_pm = None
         if cover_pm is None and game.icon_path and not should_skip_generic_riot_icon(game):
-            icon_pm = cache.get_or_request(game.icon_path, 96, 96)
+            icon_pm = cache.get_or_request(game.icon_path, 72, 72)
 
         selected = game.id is not None and game.id == self._view.selected_game_id
         hovered = index.row() == self._view.hovered_row
@@ -124,6 +124,7 @@ class GameCardDelegate(QStyledItemDelegate):
             icon_pm=icon_pm,
             folder_colors=self._view.folder_colors_for(game.id),
             multi_checked=(game.id is not None and game.id in self._view.multi_selected_ids),
+            fast_render=self._view.fast_render,
         )
 
 
@@ -139,6 +140,7 @@ class VirtualGameGridView(QListView):
     def __init__(self, card_size: str = "medium", parent=None):
         super().__init__(parent)
         self.card_size = card_size if card_size in CARD_SIZES else "medium"
+        self.fast_render: bool = False
         self.selected_game_id: Optional[int] = None
         self.multi_selected_ids: set[int] = set()
         self.multi_select_mode: bool = False
@@ -269,6 +271,10 @@ class VirtualGameGridView(QListView):
         self._model.update_game(game)
 
     def refresh_theme(self) -> None:
+        self.viewport().update()
+
+    def set_fast_render(self, enabled: bool) -> None:
+        self.fast_render = bool(enabled)
         self.viewport().update()
 
     def row_count(self) -> int:

@@ -19,8 +19,8 @@ from PyQt5.QtWidgets import (
 )
 
 from ...config import COMPLETION_STATUSES, get_platform_info
-from ...icon_extractor import load_safe_pixmap
 from ...models import Game, GameFolder
+from ...pixmap_cache import get_pixmap_cache
 from ...utils import format_elapsed_clock, format_playtime, format_relative_time
 from ..flow_layout import FlowLayout
 from ..theme import get_current_theme
@@ -33,13 +33,25 @@ class _HeroHeader(QWidget):
         self.setFixedHeight(176)
         self._hero_pm: Optional[QPixmap] = None
         self._cover_pm: Optional[QPixmap] = None
+        self._scaled_bg: Optional[QPixmap] = None
+        self._scaled_bg_key: Optional[tuple] = None
         self._title: str = ""
 
     def set_game(self, game: Game) -> None:
         self._title = game.title
-        self._hero_pm = load_safe_pixmap(game.hero_path)
-        self._cover_pm = load_safe_pixmap(game.cover_path) or load_safe_pixmap(game.icon_path)
+        cache = get_pixmap_cache()
+        self._hero_pm = cache.get_sync(game.hero_path, 340, 180) if game.hero_path else None
+        cov_src = game.cover_path or game.icon_path
+        self._cover_pm = cache.get_sync(cov_src, 88, 118) if cov_src else None
+        self._scaled_bg = None
+        self._scaled_bg_key = None
         self.update()
+
+    def clear_pixmaps(self) -> None:
+        self._hero_pm = None
+        self._cover_pm = None
+        self._scaled_bg = None
+        self._scaled_bg_key = None
 
     def paintEvent(self, event):
         theme = get_current_theme()
@@ -51,7 +63,11 @@ class _HeroHeader(QWidget):
 
         bg_pm = self._hero_pm or self._cover_pm
         if bg_pm is not None:
-            scaled = bg_pm.scaled(w, h, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
+            key = (id(bg_pm), w, h)
+            if self._scaled_bg is None or self._scaled_bg_key != key:
+                self._scaled_bg = bg_pm.scaled(w, h, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
+                self._scaled_bg_key = key
+            scaled = self._scaled_bg
             x = (w - scaled.width()) // 2
             y = (h - scaled.height()) // 2
             painter.drawPixmap(x, y, scaled)
@@ -364,6 +380,7 @@ class DetailPanel(QWidget):
         self._running = running
         self._elapsed = elapsed_seconds
         if game is None:
+            self._hero.clear_pixmaps()
             self.hide()
             return
 
@@ -394,6 +411,9 @@ class DetailPanel(QWidget):
         self._btn_hide.setText("Hiện game" if game.is_hidden else "Ẩn game")
         self._path_lbl.setText(f"Nguồn: {game.executable_path}")
         self.show()
+
+    def release_memory(self) -> None:
+        self._hero.clear_pixmaps()
 
     def set_running_state(self, running: bool, elapsed_seconds: int = 0) -> None:
         self._running = running

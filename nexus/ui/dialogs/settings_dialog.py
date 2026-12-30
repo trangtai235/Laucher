@@ -1,6 +1,7 @@
 from pathlib import Path
 from typing import Optional
 
+import psutil
 from PyQt5.QtCore import Qt, QThread, pyqtSignal
 from PyQt5.QtWidgets import (
     QCheckBox,
@@ -15,6 +16,7 @@ from PyQt5.QtWidgets import (
     QMessageBox,
     QProgressBar,
     QPushButton,
+    QScrollArea,
     QTabWidget,
     QVBoxLayout,
     QWidget,
@@ -25,6 +27,7 @@ from ...artwork_fetcher import download_artwork, search_game_artwork
 from ...cloud_sync import CloudSyncManager, detect_cloud_folders
 from ...config import APP_ROOT, ASSETS_DIR, COVERS_DIR, HEROES_DIR
 from ...database import GameDatabase
+from ...game_mode import get_process_memory_mb, trim_process_memory
 from ...hotkey import HOTKEY_PRESETS
 from ...icon_extractor import is_valid_image_file
 from ...pixmap_cache import get_pixmap_cache
@@ -86,6 +89,7 @@ class SettingsDialog(QDialog):
     check_updates_requested = pyqtSignal()
     open_palette_requested = pyqtSignal()
     open_doctor_requested = pyqtSignal()
+    perf_settings_changed = pyqtSignal()
 
     def __init__(self, db: GameDatabase, initial_tab: int = 0, update_result=None, parent=None):
         super().__init__(parent)
@@ -233,12 +237,69 @@ class SettingsDialog(QDialog):
         lay.addStretch()
         return page
 
-    # ---------- Tab 2: Performance, Game Mode & Global Hotkey ----------
+    # ---------- Tab 2: Performance, Ultra-Lite Mode, Game Mode & Global Hotkey ----------
     def _build_perf_tab(self) -> QWidget:
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+
         page = QWidget()
         lay = QVBoxLayout(page)
         lay.setContentsMargins(14, 14, 14, 14)
         lay.setSpacing(12)
+
+        # Ultra-Lite / Low-RAM card
+        lite_card, ll = self._card("CHẾ ĐỘ MÁY YẾU / SIÊU NHẸ (ULTRA-LITE)")
+        self._ram_status_lbl = QLabel()
+        self._ram_status_lbl.setWordWrap(True)
+        self._ram_status_lbl.setStyleSheet("font-size: 12px; color: #34D399; font-weight: 600;")
+        ll.addWidget(self._ram_status_lbl)
+
+        try:
+            total_gb = psutil.virtual_memory().total / (1024 ** 3)
+            if total_gb <= 8.5:
+                tip_lbl = QLabel(
+                    f"Gợi ý: Laptop của bạn có {total_gb:.1f} GB RAM — nên bật Chế độ Máy yếu để chạy mượt và ít ăn RAM nhất!"
+                )
+                tip_lbl.setWordWrap(True)
+                tip_lbl.setStyleSheet("font-size: 11px; color: #FBBF24; font-weight: 600;")
+                ll.addWidget(tip_lbl)
+        except Exception:
+            pass
+
+        self.chk_low_ram = QCheckBox("Bật Chế độ Máy yếu (Siêu nhẹ && Ít RAM nhất)")
+        self.chk_low_ram.setChecked(bool(self.db.get_setting("low_ram_mode", False)))
+        ll.addWidget(self.chk_low_ram)
+
+        lite_sub = QLabel(
+            "Giới hạn cache ảnh 10 MB, 1 luồng giải mã, tắt ảnh nền mờ & banner, cuộn nhanh cho GPU tích hợp."
+        )
+        lite_sub.setWordWrap(True)
+        lite_sub.setStyleSheet("font-size: 11px; color: #94A3B8; padding-left: 22px;")
+        ll.addWidget(lite_sub)
+
+        self.chk_trim_tray = QCheckBox("Tự động ngủ đông RAM khi thu nhỏ xuống khay hệ thống (còn ~15-25 MB)")
+        self.chk_trim_tray.setChecked(bool(self.db.get_setting("trim_ram_on_tray", True)))
+        ll.addWidget(self.chk_trim_tray)
+
+        self.chk_pause_mon = QCheckBox("Tắt theo dõi CPU/RAM/Pin liên tục để tiết kiệm tối đa CPU nền")
+        self.chk_pause_mon.setChecked(bool(self.db.get_setting("pause_hardware_monitor", False)))
+        ll.addWidget(self.chk_pause_mon)
+
+        self.chk_auto_art_start = QCheckBox("Tự động tải ảnh bìa còn thiếu khi mở ứng dụng")
+        self.chk_auto_art_start.setChecked(bool(self.db.get_setting("auto_fetch_art_on_startup", True)))
+        ll.addWidget(self.chk_auto_art_start)
+
+        free_row = QHBoxLayout()
+        btn_free_ram = QPushButton("Giải phóng RAM ngay")
+        btn_free_ram.setObjectName("AccentButton")
+        btn_free_ram.setCursor(Qt.PointingHandCursor)
+        btn_free_ram.clicked.connect(self._free_ram_now)
+        free_row.addWidget(btn_free_ram)
+        free_row.addStretch()
+        ll.addLayout(free_row)
+        lay.addWidget(lite_card)
 
         hk_card, hl = self._card("PHÍM TẮT MỞ NHANH TOÀN CỤC (SPOTLIGHT PALETTE)")
         hk_desc = QLabel(
@@ -316,7 +377,8 @@ class SettingsDialog(QDialog):
         cl.addLayout(c_row)
         lay.addWidget(cache_card)
         lay.addStretch()
-        return page
+        scroll.setWidget(page)
+        return scroll
 
     # ---------- Tab 3: Library, Scan Folders & Cloud Sync ----------
     def _build_library_tab(self) -> QWidget:
@@ -436,7 +498,27 @@ class SettingsDialog(QDialog):
     # ---------- Helpers ----------
     def _refresh_cache_label(self) -> None:
         st = get_pixmap_cache().stats()
-        self._cache_lbl.setText(f"Đang giữ {st['count']} ảnh thu nhỏ ({st['mb']} MB RAM)")
+        self._cache_lbl.setText(
+            f"Đang giữ {st['count']}/{st['max_items']} ảnh thu nhỏ ({st['mb']} / {st['max_mb']} MB RAM)"
+        )
+        if hasattr(self, "_ram_status_lbl"):
+            rss = get_process_memory_mb()
+            mode_txt = "Siêu nhẹ" if st.get("low_ram") else "Tiêu chuẩn"
+            self._ram_status_lbl.setText(
+                f"RAM thực tế Nexus đang dùng: {rss:.1f} MB  •  Cache ảnh: {st['mb']} / {st['max_mb']} MB  •  Chế độ: {mode_txt}"
+            )
+
+    def _free_ram_now(self) -> None:
+        before = get_process_memory_mb()
+        get_pixmap_cache().clear()
+        self.db.optimize_memory()
+        trim_process_memory()
+        after = get_process_memory_mb()
+        self._refresh_cache_label()
+        if hasattr(self, "_ram_status_lbl"):
+            self._ram_status_lbl.setText(
+                f"Đã giải phóng RAM: {before:.1f} MB → {after:.1f} MB  •  Cache ảnh đã dọn sạch (0 MB)"
+            )
 
     def _clear_cache(self) -> None:
         get_pixmap_cache().clear()
@@ -563,6 +645,10 @@ class SettingsDialog(QDialog):
         if chosen_hk != old_hk:
             self.hotkey_changed.emit(chosen_hk)
 
+        self.db.set_setting("low_ram_mode", self.chk_low_ram.isChecked())
+        self.db.set_setting("trim_ram_on_tray", self.chk_trim_tray.isChecked())
+        self.db.set_setting("pause_hardware_monitor", self.chk_pause_mon.isChecked())
+        self.db.set_setting("auto_fetch_art_on_startup", self.chk_auto_art_start.isChecked())
         self.db.set_setting("game_mode_trim_ram", self.chk_gm_trim.isChecked())
         self.db.set_setting("game_mode_power_boost", self.chk_gm_power.isChecked())
         self.db.set_setting("game_mode_on_battery", self.chk_gm_batt.isChecked())
@@ -571,6 +657,7 @@ class SettingsDialog(QDialog):
         self.db.set_setting("game_mode_throttle_apps", self.chk_gm_throttle.isChecked())
         self.db.set_setting("game_mode_throttle_list", self.throttle_list_edit.text().strip())
         self.db.set_setting("gamepad_enabled", self.chk_gamepad.isChecked())
+        self.perf_settings_changed.emit()
 
         self.db.set_setting("cloud_sync_dir", self.cloud_dir_edit.text().strip())
         self.db.set_setting("cloud_sync_enabled", self.chk_cloud_auto.isChecked())

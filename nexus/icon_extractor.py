@@ -47,6 +47,16 @@ def _composite_to_rgb(im: Image.Image, bg: tuple[int, int, int] = _MATTE_BG) -> 
     return im.convert("RGB")
 
 
+def has_image_file(path: Optional[str]) -> bool:
+    """Fast stat-only check for non-empty image files (zero Pillow decoding)."""
+    if not path:
+        return False
+    try:
+        return os.path.isfile(path) and os.path.getsize(path) >= _MIN_FILE_BYTES
+    except OSError:
+        return False
+
+
 def is_valid_image_file(path: Optional[str]) -> bool:
     if not path:
         return False
@@ -64,8 +74,12 @@ def is_valid_image_file(path: Optional[str]) -> bool:
         return False
 
 
-def load_safe_pixmap(path: Optional[str]):
-    """Load QPixmap safely with Pillow fallback (handles WebP/ICO/CMYK/corrupt files)."""
+def load_safe_pixmap(path: Optional[str], max_size: Optional[tuple[int, int]] = None):
+    """Load QPixmap safely with Pillow fallback (handles WebP/ICO/CMYK/corrupt files).
+
+    When max_size is provided, downscales via Pillow draft()/thumbnail() before
+    allocating the QPixmap so callers never hold uncompressed full-res bitmaps.
+    """
     if not path:
         return None
     try:
@@ -76,6 +90,36 @@ def load_safe_pixmap(path: Optional[str]):
         return None
 
     from PyQt5.QtGui import QImage, QPixmap
+
+    if max_size is not None:
+        cap_w, cap_h = max(16, int(max_size[0])), max(16, int(max_size[1]))
+        try:
+            with Image.open(p) as im:
+                w, h = im.size
+                if w < _MIN_DIM or h < _MIN_DIM:
+                    return None
+                if im.format == "JPEG" and (w > cap_w or h > cap_h):
+                    im.draft("RGB", (cap_w, cap_h))
+                has_alpha = im.mode in ("RGBA", "LA") or (im.mode == "P" and "transparency" in im.info)
+                work = im
+                if has_alpha:
+                    if work.mode != "RGBA":
+                        work = work.convert("RGBA")
+                elif work.mode != "RGB":
+                    work = work.convert("RGB")
+                if work.width > cap_w or work.height > cap_h:
+                    work.thumbnail((cap_w, cap_h), Image.Resampling.LANCZOS)
+                if has_alpha:
+                    data = work.tobytes("raw", "RGBA")
+                    qimg = QImage(data, work.width, work.height, work.width * 4, QImage.Format_RGBA8888).copy()
+                else:
+                    data = work.tobytes("raw", "RGB")
+                    qimg = QImage(data, work.width, work.height, work.width * 3, QImage.Format_RGB888).copy()
+                pm = QPixmap.fromImage(qimg)
+                if not pm.isNull():
+                    return pm
+        except Exception:
+            return None
 
     try:
         pm = QPixmap(str(p))
