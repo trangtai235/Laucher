@@ -123,6 +123,7 @@ class GameCardDelegate(QStyledItemDelegate):
             cover_pm=cover_pm,
             icon_pm=icon_pm,
             folder_colors=self._view.folder_colors_for(game.id),
+            multi_checked=(game.id is not None and game.id in self._view.multi_selected_ids),
         )
 
 
@@ -133,11 +134,15 @@ class VirtualGameGridView(QListView):
     launch_requested = pyqtSignal(int)
     favorite_toggled = pyqtSignal(int)
     context_menu_requested = pyqtSignal(int, QPoint)
+    multi_selection_changed = pyqtSignal(list)
 
     def __init__(self, card_size: str = "medium", parent=None):
         super().__init__(parent)
         self.card_size = card_size if card_size in CARD_SIZES else "medium"
         self.selected_game_id: Optional[int] = None
+        self.multi_selected_ids: set[int] = set()
+        self.multi_select_mode: bool = False
+        self._last_clicked_row: int = -1
         self.hovered_row: int = -1
         self._running: dict[int, int] = {}
         self._folder_colors_map: dict[int, list[str]] = {}
@@ -232,6 +237,34 @@ class VirtualGameGridView(QListView):
             return []
         return self._folder_colors_map.get(game_id, [])
 
+    def set_multi_select_mode(self, enabled: bool) -> None:
+        self.multi_select_mode = bool(enabled)
+        if not self.multi_select_mode:
+            self.clear_multi_selection()
+        else:
+            self.viewport().update()
+
+    def select_all_visible(self) -> None:
+        self.multi_selected_ids = {
+            g.id for g in self._model._games if g.id is not None
+        }
+        self.viewport().update()
+        self.multi_selection_changed.emit(sorted(self.multi_selected_ids))
+
+    def clear_multi_selection(self) -> None:
+        if self.multi_selected_ids:
+            self.multi_selected_ids.clear()
+            self.viewport().update()
+        self.multi_selection_changed.emit([])
+
+    def toggle_multi_select(self, game_id: int) -> None:
+        if game_id in self.multi_selected_ids:
+            self.multi_selected_ids.discard(game_id)
+        else:
+            self.multi_selected_ids.add(game_id)
+        self.viewport().update()
+        self.multi_selection_changed.emit(sorted(self.multi_selected_ids))
+
     def update_game(self, game: Game) -> None:
         self._model.update_game(game)
 
@@ -301,6 +334,24 @@ class VirtualGameGridView(QListView):
                     if idx.row() == self.hovered_row and card_hover_play_rect(crect).contains(event.pos()):
                         self.launch_requested.emit(game.id)
                         return
+                    mods = event.modifiers()
+                    if (mods & Qt.ShiftModifier) and self._last_clicked_row >= 0:
+                        lo, hi = sorted((self._last_clicked_row, idx.row()))
+                        for r_i in range(lo, hi + 1):
+                            gg = self._model.game_at(r_i)
+                            if gg and gg.id is not None:
+                                self.multi_selected_ids.add(gg.id)
+                        self._last_clicked_row = idx.row()
+                        self.viewport().update()
+                        self.multi_selection_changed.emit(sorted(self.multi_selected_ids))
+                        return
+                    if (mods & Qt.ControlModifier) or self.multi_select_mode:
+                        self._last_clicked_row = idx.row()
+                        self.toggle_multi_select(game.id)
+                        return
+                    if self.multi_selected_ids:
+                        self.clear_multi_selection()
+                    self._last_clicked_row = idx.row()
                     self._drag_start_pos = event.pos()
                     self._drag_game_id = game.id
                     self.selected_game_id = game.id

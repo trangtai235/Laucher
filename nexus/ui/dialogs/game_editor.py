@@ -4,6 +4,7 @@ from typing import Optional
 from PyQt5.QtCore import Qt
 from PyQt5.QtGui import QPixmap
 from PyQt5.QtWidgets import (
+    QAction,
     QCheckBox,
     QComboBox,
     QDialog,
@@ -12,6 +13,9 @@ from PyQt5.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QListWidget,
+    QListWidgetItem,
+    QMenu,
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
@@ -20,9 +24,17 @@ from PyQt5.QtWidgets import (
     QWidget,
 )
 
-from ...config import COVERS_DIR, DEFAULT_TAGS, HEROES_DIR, ICONS_DIR, PLATFORMS
+from ...config import (
+    COMPLETION_STATUSES,
+    COVERS_DIR,
+    CPU_PRIORITY_OPTIONS,
+    DEFAULT_TAGS,
+    HEROES_DIR,
+    ICONS_DIR,
+    PLATFORMS,
+)
 from ...icon_extractor import cache_image_copy, extract_exe_icon
-from ...models import Game, GameFolder
+from ...models import Game, GameFolder, GameLauncherApp
 from ...utils import clean_game_title
 from ..flow_layout import FlowLayout
 from .artwork_dialog import ArtworkDialog
@@ -35,6 +47,7 @@ class GameEditorDialog(QDialog):
         parent=None,
         all_folders: Optional[list[GameFolder]] = None,
         selected_folder_ids: Optional[list[int]] = None,
+        available_launchers: Optional[list[GameLauncherApp]] = None,
     ):
         super().__init__(parent)
         self._editing = game is not None
@@ -43,10 +56,12 @@ class GameEditorDialog(QDialog):
         self._icon_path = game.icon_path if game else ""
         self._all_folders: list[GameFolder] = list(all_folders or [])
         self.selected_folder_ids: list[int] = list(selected_folder_ids or [])
+        self._available_launchers: list[GameLauncherApp] = list(available_launchers or [])
+        self._companion_apps: list[dict] = [dict(c) for c in (game.companion_apps if game else [])]
         self._folder_chip_btns: dict[int, QPushButton] = {}
 
         self.setWindowTitle("Chỉnh sửa trò chơi" if self._editing else "Thêm trò chơi mới")
-        self.resize(700, 790)
+        self.resize(720, 810)
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(20, 16, 20, 16)
@@ -173,6 +188,22 @@ class GameEditorDialog(QDialog):
         self.tags_edit.setPlaceholderText("Ngăn cách bằng dấu phẩy, vd: FPS, Co-op, Offline")
         fl.addRow("Thể loại / Thẻ", self.tags_edit)
 
+        self.status_combo = QComboBox()
+        for skey, sinfo in COMPLETION_STATUSES.items():
+            self.status_combo.addItem(sinfo["label"], skey)
+        sidx = self.status_combo.findData(game.completion_status if game else "none")
+        if sidx >= 0:
+            self.status_combo.setCurrentIndex(sidx)
+        fl.addRow("Trạng thái chơi", self.status_combo)
+
+        self.cpu_prio_combo = QComboBox()
+        for pkey, plbl in CPU_PRIORITY_OPTIONS:
+            self.cpu_prio_combo.addItem(plbl, pkey)
+        pidx = self.cpu_prio_combo.findData(game.cpu_priority if game else "normal")
+        if pidx >= 0:
+            self.cpu_prio_combo.setCurrentIndex(pidx)
+        fl.addRow("Ưu tiên CPU", self.cpu_prio_combo)
+
         form.addLayout(fl)
 
         # Quick preset tag chips
@@ -244,6 +275,33 @@ class GameEditorDialog(QDialog):
         self.fav_check = QCheckBox("Đánh dấu là trò chơi Yêu thích (★)")
         self.fav_check.setChecked(bool(game.is_favorite) if game else False)
         form.addWidget(self.fav_check)
+
+        # Companion Apps section
+        comp_lbl = QLabel("Ứng dụng chạy kèm khi mở game (VD: MetaTFT, Discord...)")
+        comp_lbl.setStyleSheet("font-size: 12px; color: #94A3B8; font-weight: 600; padding-top: 6px;")
+        form.addWidget(comp_lbl)
+
+        self._comp_list = QListWidget()
+        self._comp_list.setFixedHeight(74)
+        form.addWidget(self._comp_list)
+
+        comp_btns = QHBoxLayout()
+        btn_comp_launcher = QPushButton("+ Từ Launcher")
+        btn_comp_launcher.clicked.connect(lambda: self._add_companion_from_launcher(btn_comp_launcher))
+        btn_comp_exe = QPushButton("+ Chọn .exe...")
+        btn_comp_exe.clicked.connect(self._add_companion_exe)
+        self.chk_comp_autoclose = QCheckBox("Tự đóng app kèm khi thoát game")
+        self.chk_comp_autoclose.toggled.connect(self._toggle_selected_companion_autoclose)
+        btn_comp_rem = QPushButton("− Xóa")
+        btn_comp_rem.clicked.connect(self._remove_companion_app)
+        comp_btns.addWidget(btn_comp_launcher)
+        comp_btns.addWidget(btn_comp_exe)
+        comp_btns.addWidget(btn_comp_rem)
+        comp_btns.addStretch()
+        comp_btns.addWidget(self.chk_comp_autoclose)
+        form.addLayout(comp_btns)
+        self._comp_list.currentRowChanged.connect(self._sync_companion_checkbox)
+        self._refresh_companion_list()
 
         scroll.setWidget(body)
         outer.addWidget(scroll, 1)
@@ -332,6 +390,64 @@ class GameEditorDialog(QDialog):
             if dlg.selected_hero:
                 self.hero_edit.setText(dlg.selected_hero)
 
+    def _refresh_companion_list(self) -> None:
+        self._comp_list.clear()
+        for app in self._companion_apps:
+            name = str(app.get("name") or Path(app.get("path", "")).stem)
+            tag = " [tự đóng]" if app.get("auto_close") else ""
+            self._comp_list.addItem(QListWidgetItem(f"{name}{tag} — {app.get('path', '')}"))
+
+    def _sync_companion_checkbox(self, row: int) -> None:
+        if 0 <= row < len(self._companion_apps):
+            self.chk_comp_autoclose.blockSignals(True)
+            self.chk_comp_autoclose.setChecked(bool(self._companion_apps[row].get("auto_close", False)))
+            self.chk_comp_autoclose.blockSignals(False)
+
+    def _toggle_selected_companion_autoclose(self, checked: bool) -> None:
+        row = self._comp_list.currentRow()
+        if 0 <= row < len(self._companion_apps):
+            self._companion_apps[row]["auto_close"] = checked
+            self._refresh_companion_list()
+            self._comp_list.setCurrentRow(row)
+
+    def _add_companion_from_launcher(self, anchor_btn: QPushButton) -> None:
+        exe_launchers = [l for l in self._available_launchers if (l.launch_type or "exe").lower() == "exe" and l.executable_path]
+        if not exe_launchers:
+            QMessageBox.information(self, "Chưa có Launcher .exe", "Hãy thêm Launcher trước hoặc bấm '+ Chọn .exe...'.")
+            return
+        menu = QMenu(self)
+        for l in exe_launchers:
+            act = QAction(l.name.replace("&", "&&"), menu)
+            act.triggered.connect(
+                lambda checked=False, nm=l.name, p=l.executable_path, a=l.launch_args: self._append_companion(nm, p, a)
+            )
+            menu.addAction(act)
+        menu.exec_(anchor_btn.mapToGlobal(anchor_btn.rect().bottomLeft()))
+
+    def _add_companion_exe(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Chọn ứng dụng chạy kèm", "", "Ứng dụng (*.exe);;Tất cả tệp (*.*)"
+        )
+        if path:
+            p = Path(path)
+            self._append_companion(clean_game_title(p.stem), str(p), "")
+
+    def _append_companion(self, name: str, path: str, args: str) -> None:
+        norm = path.strip().lower()
+        if any(str(c.get("path", "")).strip().lower() == norm for c in self._companion_apps):
+            return
+        self._companion_apps.append(
+            {"name": name, "path": path, "args": args, "auto_close": self.chk_comp_autoclose.isChecked()}
+        )
+        self._refresh_companion_list()
+        self._comp_list.setCurrentRow(len(self._companion_apps) - 1)
+
+    def _remove_companion_app(self) -> None:
+        row = self._comp_list.currentRow()
+        if 0 <= row < len(self._companion_apps):
+            self._companion_apps.pop(row)
+            self._refresh_companion_list()
+
     def _toggle_folder_chip(self, folder_id: int, checked: bool) -> None:
         if checked:
             if folder_id not in self.selected_folder_ids:
@@ -387,6 +503,9 @@ class GameEditorDialog(QDialog):
             g.tags = tags
             g.notes = self.notes_edit.toPlainText()
             g.is_favorite = self.fav_check.isChecked()
+            g.completion_status = str(self.status_combo.currentData() or "none")
+            g.cpu_priority = str(self.cpu_prio_combo.currentData() or "normal")
+            g.companion_apps = list(self._companion_apps)
             self.result_game = g
         else:
             self.result_game = Game(
@@ -404,5 +523,8 @@ class GameEditorDialog(QDialog):
                 tags=tags,
                 notes=self.notes_edit.toPlainText(),
                 is_favorite=self.fav_check.isChecked(),
+                completion_status=str(self.status_combo.currentData() or "none"),
+                cpu_priority=str(self.cpu_prio_combo.currentData() or "normal"),
+                companion_apps=list(self._companion_apps),
             )
         self.accept()

@@ -4,6 +4,7 @@ import subprocess
 from pathlib import Path
 from typing import Optional
 
+import psutil
 from PyQt5.QtCore import QPoint, Qt, QThread, QTimer, pyqtSignal
 from PyQt5.QtGui import QCursor, QDragEnterEvent, QDropEvent, QIcon, QKeySequence
 from PyQt5.QtWidgets import (
@@ -28,7 +29,15 @@ from PyQt5.QtWidgets import (
 
 from .. import APP_NAME, APP_VERSION
 from ..cloud_sync import CloudSyncManager
-from ..config import APP_ROOT, COVERS_DIR, HEROES_DIR, ICONS_DIR, IS_FROZEN, get_platform_info
+from ..config import (
+    APP_ROOT,
+    COMPLETION_STATUSES,
+    COVERS_DIR,
+    HEROES_DIR,
+    ICONS_DIR,
+    IS_FROZEN,
+    get_platform_info,
+)
 from ..database import GameDatabase
 from ..game_mode import GameModeController
 from ..hotkey import GlobalHotkeyManager
@@ -46,7 +55,14 @@ from ..utils import (
     resolve_lnk_batch,
 )
 from .dialogs.quick_palette import QuickLaunchPalette
-from .theme import get_current_theme, get_current_theme_name, get_stylesheet, set_current_theme
+from .theme import (
+    CUSTOM_THEME_KEY,
+    get_current_theme,
+    get_current_theme_name,
+    get_stylesheet,
+    set_current_theme,
+    set_custom_theme_colors,
+)
 from .tray import TrayController
 from .widgets.detail_panel import DetailPanel
 from .widgets.empty_state import EmptyStateWidget
@@ -183,6 +199,7 @@ class MainWindow(QMainWindow):
 
         self._view_mode = str(self.db.get_setting("view_mode", "grid"))
         self._card_size = str(self.db.get_setting("card_size", "medium"))
+        set_custom_theme_colors(self.db.get_setting("custom_theme_colors", {}))
         self._theme_name = str(self.db.get_setting("theme_name", get_current_theme_name()))
         set_current_theme(self._theme_name)
         self._filter = FilterState(sort_by=str(self.db.get_setting("sort_by", "recent")))
@@ -241,10 +258,15 @@ class MainWindow(QMainWindow):
         if self.db.get_setting("auto_scan_on_startup", False):
             QTimer.singleShot(450, self._open_scanner)
 
+        self._periodic_update_timer = QTimer(self)
+        self._periodic_update_timer.setInterval(4 * 60 * 60 * 1000)  # every 4 hours
+        self._periodic_update_timer.timeout.connect(self._check_updates_silently)
+
         if os.environ.get("NEXUS_NO_AUTO_FETCH") != "1":
             QTimer.singleShot(900, self._auto_fetch_on_startup)
             if self.db.get_setting("auto_check_updates", True):
                 QTimer.singleShot(2500, self._check_updates_silently)
+                self._periodic_update_timer.start()
 
     def _build_ui(self) -> None:
         central = QWidget()
@@ -276,6 +298,7 @@ class MainWindow(QMainWindow):
         self.topbar.search_changed.connect(self._on_search_changed)
         self.topbar.sort_changed.connect(self._on_sort_changed)
         self.topbar.theme_changed.connect(self.apply_theme)
+        self.topbar.customize_theme_requested.connect(self._open_theme_customizer)
         self.topbar.random_clicked.connect(self._open_random_picker)
         self.topbar.scan_clicked.connect(self._open_scanner)
         self.topbar.add_clicked.connect(self._open_add_game)
@@ -321,6 +344,16 @@ class MainWindow(QMainWindow):
         sub_bar.addWidget(self._btn_fetch_missing)
 
         sub_bar.addStretch()
+
+        self._btn_multi_select = QPushButton("Chọn nhiều")
+        self._btn_multi_select.setObjectName("ChipButton")
+        self._btn_multi_select.setCheckable(True)
+        self._btn_multi_select.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+        self._btn_multi_select.setStyleSheet("padding: 4px 9px; font-size: 11px;")
+        self._btn_multi_select.setCursor(Qt.PointingHandCursor)
+        self._btn_multi_select.setToolTip("Bật chế độ chọn nhiều game (hoặc giữ Ctrl / Shift + click)")
+        self._btn_multi_select.toggled.connect(self._on_multi_mode_toggled)
+        sub_bar.addWidget(self._btn_multi_select)
 
         # Card size segmented control
         self._size_group = QFrame()
@@ -421,6 +454,52 @@ class MainWindow(QMainWindow):
         self._folder_bar_widget.hide()
         center_col.addWidget(self._folder_bar_widget)
 
+        # Multi-select bulk actions bar (shown when multi-select mode or selection is active)
+        self._bulk_bar_widget = QFrame()
+        self._bulk_bar_widget.setObjectName("MonitorCard")
+        bulk_lay = QHBoxLayout(self._bulk_bar_widget)
+        bulk_lay.setContentsMargins(16, 7, 16, 7)
+        bulk_lay.setSpacing(8)
+        self._bulk_count_lbl = QLabel("Đã chọn 0 trò chơi")
+        self._bulk_count_lbl.setStyleSheet("font-size: 12px; font-weight: 700;")
+        bulk_lay.addWidget(self._bulk_count_lbl)
+
+        b_sel_all = QPushButton("Chọn tất cả")
+        b_sel_all.setObjectName("ChipButton")
+        b_sel_all.setCursor(Qt.PointingHandCursor)
+        b_sel_all.clicked.connect(lambda: self.grid_view.select_all_visible())
+        bulk_lay.addWidget(b_sel_all)
+
+        b_bulk_fld = QPushButton("+ Thư mục")
+        b_bulk_fld.setObjectName("AccentButton")
+        b_bulk_fld.setStyleSheet("padding: 4px 10px; font-size: 11px; font-weight: 700;")
+        b_bulk_fld.setCursor(Qt.PointingHandCursor)
+        b_bulk_fld.clicked.connect(lambda: self._bulk_folder_menu(b_bulk_fld))
+        bulk_lay.addWidget(b_bulk_fld)
+
+        b_bulk_status = QPushButton("Đổi trạng thái")
+        b_bulk_status.setObjectName("SecondaryButton")
+        b_bulk_status.setStyleSheet("padding: 4px 10px; font-size: 11px;")
+        b_bulk_status.setCursor(Qt.PointingHandCursor)
+        b_bulk_status.clicked.connect(lambda: self._bulk_status_menu(b_bulk_status))
+        bulk_lay.addWidget(b_bulk_status)
+
+        b_bulk_hide = QPushButton("Ẩn game")
+        b_bulk_hide.setObjectName("SecondaryButton")
+        b_bulk_hide.setStyleSheet("padding: 4px 10px; font-size: 11px;")
+        b_bulk_hide.setCursor(Qt.PointingHandCursor)
+        b_bulk_hide.clicked.connect(self._bulk_hide_selected)
+        bulk_lay.addWidget(b_bulk_hide)
+
+        bulk_lay.addStretch()
+        b_bulk_clear = QPushButton("Xong")
+        b_bulk_clear.setObjectName("GhostButton")
+        b_bulk_clear.setCursor(Qt.PointingHandCursor)
+        b_bulk_clear.clicked.connect(self._exit_multi_select)
+        bulk_lay.addWidget(b_bulk_clear)
+        self._bulk_bar_widget.hide()
+        center_col.addWidget(self._bulk_bar_widget)
+
         self._stack = QStackedWidget()
 
         # Page 0: Virtualized Grid view (smooth 500+ games with LRU cached thumbnails)
@@ -432,6 +511,7 @@ class MainWindow(QMainWindow):
         self.grid_view.launch_requested.connect(self._launch_game)
         self.grid_view.favorite_toggled.connect(self._toggle_favorite)
         self.grid_view.context_menu_requested.connect(self._show_context_menu)
+        self.grid_view.multi_selection_changed.connect(self._on_multi_selection_changed)
         gw_lay.addWidget(self.grid_view)
         self._stack.addWidget(grid_wrap)
 
@@ -495,6 +575,7 @@ class MainWindow(QMainWindow):
         self.detail_panel.delete_requested.connect(self._delete_game)
         self.detail_panel.folder_add_requested.connect(self._show_game_folder_menu)
         self.detail_panel.folder_removed.connect(self._remove_game_from_folder)
+        self.detail_panel.status_changed.connect(self._set_game_status)
         self.detail_panel.hide()
         main_row.addWidget(self.detail_panel)
 
@@ -640,7 +721,9 @@ class MainWindow(QMainWindow):
 
         self._search_index = {
             g.id: normalize_search_text(
-                f"{g.title} {' '.join(g.tags)} {g.platform} {g.notes} {' '.join(game_folder_names.get(g.id, []))}"
+                f"{g.title} {' '.join(g.tags)} {g.platform} {g.notes} "
+                f"{COMPLETION_STATUSES.get(g.completion_status, {}).get('label', '')} "
+                f"{' '.join(game_folder_names.get(g.id, []))}"
             )
             for g in self._games_cache if g.id is not None
         }
@@ -1353,10 +1436,121 @@ class MainWindow(QMainWindow):
         if self.launcher.is_running(game_id):
             self._select_game(game_id)
             return
+        # Smart Laptop Guard (non-blocking warning toast)
+        warn_msg = self._check_laptop_launch_warning()
         ok = self.launcher.launch_game(g)
-        if ok and self.db.get_setting("minimize_to_tray_on_launch", True):
-            self.hide()
-            self.tray.notify("Nexus Game Launcher", f"Đang mở {g.title}...")
+        if ok:
+            if warn_msg:
+                self.show_toast(warn_msg, "info", 4500)
+            if self.db.get_setting("minimize_to_tray_on_launch", True):
+                self.hide()
+                self.tray.notify("Nexus Game Launcher", warn_msg or f"Đang mở {g.title}...")
+
+    def _check_laptop_launch_warning(self) -> str:
+        notes: list[str] = []
+        try:
+            if self.db.get_setting("battery_warning_enabled", True):
+                batt = psutil.sensors_battery()
+                thr = int(self.db.get_setting("battery_warning_threshold", 20) or 20)
+                if batt is not None and not batt.power_plugged and batt.percent <= thr:
+                    notes.append(f"Pin còn {int(round(batt.percent))}% chưa cắm sạc")
+        except Exception:
+            pass
+        try:
+            if self.db.get_setting("ram_warning_enabled", True):
+                ram_pct = psutil.virtual_memory().percent
+                thr_r = int(self.db.get_setting("ram_warning_threshold", 85) or 85)
+                if ram_pct >= thr_r:
+                    notes.append(f"RAM đang dùng {int(round(ram_pct))}%")
+        except Exception:
+            pass
+        return ("Lưu ý laptop: " + " • ".join(notes)) if notes else ""
+
+    def _set_game_status(self, game_id: int, status_key: str) -> None:
+        g = self._get_game(game_id)
+        if not g:
+            return
+        g.completion_status = status_key
+        self.db.update_game(g)
+        label = COMPLETION_STATUSES.get(status_key, {}).get("label", status_key)
+        self.reload_library()
+        self.show_toast(f"Đã đặt trạng thái '{g.title}' → {label}", "info")
+
+    # ---------- Multi-Select & Bulk Operations ----------
+    def _on_multi_mode_toggled(self, checked: bool) -> None:
+        self.grid_view.set_multi_select_mode(checked)
+        self._sync_bulk_bar()
+
+    def _on_multi_selection_changed(self, ids: list) -> None:
+        self._sync_bulk_bar(len(ids))
+
+    def _sync_bulk_bar(self, count: Optional[int] = None) -> None:
+        n = count if count is not None else len(self.grid_view.multi_selected_ids)
+        self._bulk_count_lbl.setText(f"Đã chọn {n} trò chơi")
+        show = bool(self.grid_view.multi_select_mode or n > 0)
+        self._bulk_bar_widget.setVisible(show)
+
+    def _exit_multi_select(self) -> None:
+        self._btn_multi_select.blockSignals(True)
+        self._btn_multi_select.setChecked(False)
+        self._btn_multi_select.blockSignals(False)
+        self.grid_view.set_multi_select_mode(False)
+        self._bulk_bar_widget.hide()
+
+    def _bulk_folder_menu(self, anchor_btn: QPushButton) -> None:
+        ids = sorted(self.grid_view.multi_selected_ids)
+        if not ids:
+            self.show_toast("Hãy chọn ít nhất 1 trò chơi trước.", "info")
+            return
+        from .dialogs.folder_dialog import make_color_dot_icon
+
+        menu = QMenu(self)
+        if self._folders_cache:
+            for f in self._folders_cache:
+                if f.id is None:
+                    continue
+                act = QAction(make_color_dot_icon(f.color, 10), f.name.replace("&", "&&"), menu)
+                act.triggered.connect(lambda checked=False, fid=f.id, fn=f.name: self._apply_bulk_folder(ids, fid, fn))
+                menu.addAction(act)
+        else:
+            empty = QAction("(Chưa có thư mục nào)", menu)
+            empty.setEnabled(False)
+            menu.addAction(empty)
+        menu.exec_(anchor_btn.mapToGlobal(anchor_btn.rect().bottomLeft()))
+
+    def _apply_bulk_folder(self, game_ids: list[int], folder_id: int, folder_name: str) -> None:
+        cnt = self.db.bulk_add_to_folder(game_ids, folder_id)
+        self._exit_multi_select()
+        self.reload_library()
+        self.show_toast(f"Đã thêm {cnt} game vào thư mục '{folder_name}'!", "success")
+
+    def _bulk_status_menu(self, anchor_btn: QPushButton) -> None:
+        ids = sorted(self.grid_view.multi_selected_ids)
+        if not ids:
+            self.show_toast("Hãy chọn ít nhất 1 trò chơi trước.", "info")
+            return
+        menu = QMenu(self)
+        for skey, sinfo in COMPLETION_STATUSES.items():
+            act = QAction(sinfo["label"], menu)
+            act.triggered.connect(lambda checked=False, k=skey, lbl=sinfo["label"]: self._apply_bulk_status(ids, k, lbl))
+            menu.addAction(act)
+        menu.exec_(anchor_btn.mapToGlobal(anchor_btn.rect().bottomLeft()))
+
+    def _apply_bulk_status(self, game_ids: list[int], status_key: str, label: str) -> None:
+        cnt = self.db.bulk_update_status(game_ids, status_key)
+        self._exit_multi_select()
+        self.reload_library()
+        self.show_toast(f"Đã đổi trạng thái {cnt} game → {label}", "success")
+
+    def _bulk_hide_selected(self) -> None:
+        ids = sorted(self.grid_view.multi_selected_ids)
+        if not ids:
+            self.show_toast("Hãy chọn ít nhất 1 trò chơi trước.", "info")
+            return
+        cnt = self.db.bulk_set_hidden(ids, True)
+        self._exit_multi_select()
+        self.reload_library()
+        self.show_toast(f"Đã ẩn {cnt} trò chơi.", "info")
 
     def _on_game_started(self, game_id: int, title: str) -> None:
         actions = self.game_mode.on_game_started(
@@ -1540,6 +1734,7 @@ class MainWindow(QMainWindow):
             self,
             all_folders=self._folders_cache,
             selected_folder_ids=init_fids,
+            available_launchers=self._launchers_cache,
         )
         if dlg.exec_() and dlg.result_game:
             saved = self.db.add_game(dlg.result_game)
@@ -1562,6 +1757,7 @@ class MainWindow(QMainWindow):
             self,
             all_folders=self._folders_cache,
             selected_folder_ids=cur_fids,
+            available_launchers=self._launchers_cache,
         )
         if dlg.exec_() and dlg.result_game:
             self.db.update_game(dlg.result_game)
@@ -1621,11 +1817,43 @@ class MainWindow(QMainWindow):
         dlg = SettingsDialog(self.db, update_result=self._update_result, parent=self)
         dlg.library_changed.connect(self.reload_library)
         dlg.theme_changed.connect(self.apply_theme)
+        dlg.customize_theme_requested.connect(self._open_theme_customizer)
         dlg.hotkey_changed.connect(lambda hk: self._apply_global_hotkey(hk, notify=True))
         dlg.check_updates_requested.connect(lambda: self._open_update_dialog(force_check=True))
         dlg.open_palette_requested.connect(self._open_quick_palette)
+        dlg.open_doctor_requested.connect(self._open_library_doctor)
         dlg.exec_()
         self._apply_filter_and_render()
+
+    def _open_theme_customizer(self) -> None:
+        from .dialogs.theme_dialog import ThemeCustomizerDialog
+
+        old_theme = self._theme_name
+        old_colors = dict(self.db.get_setting("custom_theme_colors", {}) or {})
+        dlg = ThemeCustomizerDialog(initial_colors=old_colors, parent=self)
+
+        def _preview(cols: dict) -> None:
+            set_custom_theme_colors(cols)
+            self.apply_theme(CUSTOM_THEME_KEY)
+
+        dlg.preview_changed.connect(_preview)
+        if dlg.exec_():
+            self.db.set_setting("custom_theme_colors", dlg.result_colors)
+            set_custom_theme_colors(dlg.result_colors)
+            self.topbar.refresh_custom_swatch()
+            self.apply_theme(CUSTOM_THEME_KEY)
+            self.show_toast("Đã lưu & áp dụng bộ màu tùy chỉnh!", "success")
+        else:
+            set_custom_theme_colors(old_colors)
+            self.topbar.refresh_custom_swatch()
+            self.apply_theme(old_theme)
+
+    def _open_library_doctor(self) -> None:
+        from .dialogs.library_doctor_dialog import LibraryDoctorDialog
+
+        dlg = LibraryDoctorDialog(self.db, parent=self)
+        dlg.library_changed.connect(self.reload_library)
+        dlg.exec_()
 
     def _check_updates_silently(self) -> None:
         if self._update_check_worker and self._update_check_worker.isRunning():
@@ -1804,6 +2032,8 @@ class MainWindow(QMainWindow):
         self.activateWindow()
 
     def _cleanup_resources(self) -> None:
+        if hasattr(self, "_periodic_update_timer"):
+            self._periodic_update_timer.stop()
         if self._art_worker and self._art_worker.isRunning():
             self._art_worker.requestInterruption()
             self._art_worker.wait(500)

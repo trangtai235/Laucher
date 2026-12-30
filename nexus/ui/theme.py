@@ -118,25 +118,149 @@ THEMES = {
     },
 }
 
+CUSTOM_THEME_KEY = "custom"
+DEFAULT_CUSTOM_THEME_COLORS = {
+    "bg": "#0A0E1A",
+    "surface": "#141B2E",
+    "accent": "#EC4899",
+    "accent2": "#8B5CF6",
+    "play": "#10B981",
+}
+
+
+def _normalize_hex(val: object, fallback: str) -> str:
+    s = str(val or "").strip()
+    if s and not s.startswith("#"):
+        s = "#" + s
+    if len(s) == 4 and all(c in "0123456789abcdefABCDEF" for c in s[1:]):
+        s = "#" + "".join(ch * 2 for ch in s[1:])
+    if len(s) == 7 and all(c in "0123456789abcdefABCDEF" for c in s[1:]):
+        return s.upper()
+    return fallback.upper()
+
+
+def _hex_to_rgb(hex_c: str) -> tuple[int, int, int]:
+    h = _normalize_hex(hex_c, "#000000")
+    return int(h[1:3], 16), int(h[3:5], 16), int(h[5:7], 16)
+
+
+def _rgb_to_hex(r: int, g: int, b: int) -> str:
+    return f"#{max(0, min(255, int(r))):02X}{max(0, min(255, int(g))):02X}{max(0, min(255, int(b))):02X}"
+
+
+def _blend(c1: str, c2: str, ratio: float) -> str:
+    t = max(0.0, min(1.0, float(ratio)))
+    r1, g1, b1 = _hex_to_rgb(c1)
+    r2, g2, b2 = _hex_to_rgb(c2)
+    return _rgb_to_hex(r1 + (r2 - r1) * t, g1 + (g2 - g1) * t, b1 + (b2 - b1) * t)
+
+
+def _contrast_fg(bg_hex: str) -> str:
+    r, g, b = _hex_to_rgb(bg_hex)
+    lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255.0
+    return "#06111F" if lum >= 0.58 else "#FFFFFF"
+
+
+def build_custom_theme(colors: Optional[dict] = None) -> dict:
+    src = colors if isinstance(colors, dict) else {}
+    bg = _normalize_hex(src.get("bg"), DEFAULT_CUSTOM_THEME_COLORS["bg"])
+    surface = _normalize_hex(src.get("surface"), DEFAULT_CUSTOM_THEME_COLORS["surface"])
+    accent = _normalize_hex(src.get("accent"), DEFAULT_CUSTOM_THEME_COLORS["accent"])
+    accent2 = _normalize_hex(src.get("accent2"), DEFAULT_CUSTOM_THEME_COLORS["accent2"])
+    play = _normalize_hex(src.get("play"), DEFAULT_CUSTOM_THEME_COLORS["play"])
+
+    sidebar = _blend(bg, surface, 0.45)
+    card = _blend(surface, "#FFFFFF", 0.06)
+    card_hover = _blend(surface, accent, 0.14)
+    border = _blend(surface, "#FFFFFF", 0.14)
+    border_strong = _blend(surface, accent, 0.34)
+    nav_active_bg = _blend(sidebar, accent, 0.18)
+
+    r_bg, g_bg, b_bg = _hex_to_rgb(bg)
+    is_light = ((0.299 * r_bg + 0.587 * g_bg + 0.114 * b_bg) / 255.0) >= 0.60
+    text_primary = "#0F172A" if is_light else "#F8FAFC"
+    text_secondary = "#334155" if is_light else _blend(bg, "#E2E8F0", 0.72)
+    text_muted = "#64748B" if is_light else _blend(bg, "#CBD5E1", 0.52)
+
+    return {
+        "label": "Tùy chỉnh (Của bạn)",
+        "bg": bg,
+        "sidebar": sidebar,
+        "surface": surface,
+        "card": card,
+        "card_hover": card_hover,
+        "border": border,
+        "border_strong": border_strong,
+        "text_primary": text_primary,
+        "text_secondary": text_secondary,
+        "text_muted": text_muted,
+        "accent": accent,
+        "accent2": accent2,
+        "accent_hover": _blend(accent, "#FFFFFF", 0.16),
+        "accent_fg": _contrast_fg(accent),
+        "nav_active_bg": nav_active_bg,
+        "play": play,
+        "play2": _blend(play, "#000000", 0.22),
+        "play_hover": _blend(play, "#FFFFFF", 0.18),
+        "warning": "#F59E0B",
+        "danger": "#EF4444",
+    }
+
+
 DEFAULT_THEME = "cyber_nebula"
+_custom_theme_colors: dict[str, str] = dict(DEFAULT_CUSTOM_THEME_COLORS)
+_custom_theme: dict = build_custom_theme(_custom_theme_colors)
 _current_theme_name = DEFAULT_THEME
 PALETTE = dict(THEMES[DEFAULT_THEME])
 
 
+def set_custom_theme_colors(colors: Optional[dict]) -> dict:
+    global _custom_theme_colors, _custom_theme, PALETTE
+    merged = dict(DEFAULT_CUSTOM_THEME_COLORS)
+    if isinstance(colors, dict):
+        for k in DEFAULT_CUSTOM_THEME_COLORS:
+            if k in colors:
+                merged[k] = _normalize_hex(colors.get(k), DEFAULT_CUSTOM_THEME_COLORS[k])
+    _custom_theme_colors = merged
+    _custom_theme = build_custom_theme(_custom_theme_colors)
+    if _current_theme_name == CUSTOM_THEME_KEY:
+        PALETTE = dict(_custom_theme)
+    return dict(_custom_theme)
+
+
+def get_custom_theme_colors() -> dict[str, str]:
+    return dict(_custom_theme_colors)
+
+
+def get_all_themes() -> dict:
+    out = dict(THEMES)
+    out[CUSTOM_THEME_KEY] = dict(_custom_theme)
+    return out
+
+
 def get_theme(name: Optional[str] = None) -> dict:
-    if name and name in THEMES:
-        return THEMES[name]
-    return THEMES.get(_current_theme_name, THEMES[DEFAULT_THEME])
+    key = name if name is not None else _current_theme_name
+    if key == CUSTOM_THEME_KEY:
+        return _custom_theme
+    if key in THEMES:
+        return THEMES[key]
+    return _custom_theme if _current_theme_name == CUSTOM_THEME_KEY else THEMES.get(_current_theme_name, THEMES[DEFAULT_THEME])
 
 
 def set_current_theme(name: str) -> dict:
     global _current_theme_name, PALETTE
-    _current_theme_name = name if name in THEMES else DEFAULT_THEME
-    PALETTE = dict(THEMES[_current_theme_name])
+    if name == CUSTOM_THEME_KEY:
+        _current_theme_name = CUSTOM_THEME_KEY
+        PALETTE = dict(_custom_theme)
+    else:
+        _current_theme_name = name if name in THEMES else DEFAULT_THEME
+        PALETTE = dict(THEMES[_current_theme_name])
     return PALETTE
 
 
 def get_current_theme() -> dict:
+    if _current_theme_name == CUSTOM_THEME_KEY:
+        return _custom_theme
     return THEMES.get(_current_theme_name, THEMES[DEFAULT_THEME])
 
 

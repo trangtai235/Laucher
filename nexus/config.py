@@ -141,6 +141,21 @@ LAUNCHER_ACCENT_PRESETS = [
     "#E2E8F0",
 ]
 
+COMPLETION_STATUSES = {
+    "none": {"label": "Chưa phân loại", "color": "#64748B"},
+    "playing": {"label": "Đang cày", "color": "#38BDF8"},
+    "daily": {"label": "Chơi hàng ngày", "color": "#A78BFA"},
+    "completed": {"label": "Đã phá đảo", "color": "#10B981"},
+    "backlog": {"label": "Để dành", "color": "#F59E0B"},
+    "paused": {"label": "Tạm dừng", "color": "#94A3B8"},
+}
+
+CPU_PRIORITY_OPTIONS = [
+    ("normal", "Mặc định (Normal)"),
+    ("above_normal", "Ưu tiên cao hơn (Above Normal)"),
+    ("high", "Tối đa (High)"),
+]
+
 DEFAULT_SETTINGS = {
     "minimize_to_tray_on_launch": True,
     "close_to_tray": True,
@@ -152,12 +167,17 @@ DEFAULT_SETTINGS = {
     "show_detail_panel": True,
     "show_hidden": False,
     "theme_name": "cyber_nebula",
+    "custom_theme_colors": {},
     "show_launcher_dock": True,
     "auto_check_updates": True,
     "global_hotkey": "alt+space",
     "game_mode_power_boost": False,
     "game_mode_on_battery": False,
     "game_mode_trim_ram": True,
+    "battery_warning_enabled": True,
+    "battery_warning_threshold": 20,
+    "ram_warning_enabled": True,
+    "ram_warning_threshold": 85,
     "cloud_sync_enabled": False,
     "cloud_sync_dir": "",
 }

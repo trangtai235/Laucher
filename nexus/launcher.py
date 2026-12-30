@@ -63,6 +63,67 @@ def _find_pids_in_dir(install_dir: str) -> set[int]:
     return pids
 
 
+def _apply_cpu_priority(pids: set[int], priority: str, already_applied: set[int]) -> None:
+    prio_key = (priority or "normal").lower()
+    if prio_key == "normal":
+        return
+    cls_map = {
+        "above_normal": getattr(psutil, "ABOVE_NORMAL_PRIORITY_CLASS", None),
+        "high": getattr(psutil, "HIGH_PRIORITY_CLASS", None),
+    }
+    prio_cls = cls_map.get(prio_key)
+    if prio_cls is None:
+        return
+    for pid in pids:
+        if pid in already_applied:
+            continue
+        try:
+            psutil.Process(pid).nice(prio_cls)
+            already_applied.add(pid)
+        except Exception:
+            continue
+
+
+def _is_exe_running(exe_path: str) -> bool:
+    target = os.path.normcase(os.path.abspath(exe_path))
+    for proc in psutil.process_iter(["exe"]):
+        try:
+            pexe = proc.info.get("exe")
+            if pexe and os.path.normcase(os.path.abspath(pexe)) == target:
+                return True
+        except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
+            continue
+    return False
+
+
+def _launch_companion_apps(companion_apps: list[dict]) -> list[tuple[int, bool]]:
+    spawned: list[tuple[int, bool]] = []
+    for item in companion_apps or []:
+        if not isinstance(item, dict):
+            continue
+        raw_path = str(item.get("path") or "").strip()
+        if not raw_path:
+            continue
+        p = Path(raw_path)
+        if not p.is_file():
+            continue
+        try:
+            if _is_exe_running(str(p)):
+                continue
+            cmd = [str(p)]
+            raw_args = str(item.get("args") or "").strip()
+            if raw_args:
+                try:
+                    cmd.extend(shlex.split(raw_args, posix=False))
+                except ValueError:
+                    cmd.append(raw_args)
+            proc = subprocess.Popen(cmd, cwd=str(p.parent))
+            spawned.append((proc.pid, bool(item.get("auto_close", False))))
+        except Exception:
+            continue
+    return spawned
+
+
 @dataclass
 class _TrackedSession:
     game_id: int
@@ -77,6 +138,9 @@ class _TrackedSession:
     last_seen_mono: float = 0.0
     exit_misses: int = 0
     popen: Optional[subprocess.Popen] = None
+    cpu_priority: str = "normal"
+    priority_applied_pids: set[int] = field(default_factory=set)
+    companion_pids: list[tuple[int, bool]] = field(default_factory=list)
 
 
 class GameLauncher(QObject):
@@ -161,6 +225,11 @@ class GameLauncher(QObject):
             self.launch_failed.emit(game.id, f"Không thể mở game: {exc}")
             return False
 
+        companion_pids = _launch_companion_apps(game.companion_apps or [])
+        applied_prio: set[int] = set()
+        if pids and (game.cpu_priority or "normal") != "normal":
+            _apply_cpu_priority(pids, game.cpu_priority, applied_prio)
+
         self._sessions[game.id] = _TrackedSession(
             game_id=game.id,
             title=game.title,
@@ -173,6 +242,9 @@ class GameLauncher(QObject):
             grace_seconds=grace,
             last_seen_mono=now_mono if detected else 0.0,
             popen=popen_handle,
+            cpu_priority=game.cpu_priority or "normal",
+            priority_applied_pids=applied_prio,
+            companion_pids=companion_pids,
         )
         if not self._timer.isActive():
             self._timer.start()
@@ -199,6 +271,13 @@ class GameLauncher(QObject):
         # Avoid inflating playtime when URI/UWP had no install_dir to verify
         if not sess.detected_any:
             duration = 0
+        for cpid, auto_close in sess.companion_pids:
+            if not auto_close:
+                continue
+            try:
+                psutil.Process(cpid).terminate()
+            except Exception:
+                pass
         ended_iso = datetime.now().isoformat(timespec="seconds")
         try:
             self.db.record_play_session(sess.game_id, sess.started_at_iso, ended_iso, duration)
@@ -233,6 +312,8 @@ class GameLauncher(QObject):
                 sess.detected_any = True
                 sess.last_seen_mono = now
                 sess.exit_misses = 0
+                if sess.cpu_priority != "normal":
+                    _apply_cpu_priority(alive_pids, sess.cpu_priority, sess.priority_applied_pids)
                 self.playtime_tick.emit(gid, elapsed)
             else:
                 if not sess.detected_any:

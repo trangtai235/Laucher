@@ -204,6 +204,32 @@ def check_latest_release(repo: str = GITHUB_REPO, timeout: float = 8.0) -> Optio
     return _parse_release_payload(resp.json(), repo)
 
 
+def fetch_release_history(
+    repo: str = GITHUB_REPO,
+    limit: int = 8,
+    timeout: float = 8.0,
+) -> list[ReleaseInfo]:
+    url = f"https://api.github.com/repos/{repo}/releases?per_page={int(max(1, min(20, limit)))}"
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "User-Agent": f"NexusGameLauncher/{APP_VERSION}",
+    }
+    resp = requests.get(url, headers=headers, timeout=timeout)
+    if resp.status_code == 404:
+        return []
+    resp.raise_for_status()
+    items = resp.json()
+    if not isinstance(items, list):
+        return []
+    history: list[ReleaseInfo] = []
+    for item in items:
+        if isinstance(item, dict) and not item.get("draft"):
+            parsed = _parse_release_payload(item, repo)
+            if parsed is not None:
+                history.append(parsed)
+    return history
+
+
 def _run_git(repo_dir: Path, args: list[str], timeout: float = 12.0) -> subprocess.CompletedProcess:
     creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     return subprocess.run(

@@ -1,4 +1,4 @@
-# Nexus Game Launcher (v0.0.6)
+# Nexus Game Launcher (v0.0.7)
 
 Trình quản lý & khởi chạy trò chơi tập trung cho laptop Windows — **siêu gọn nhẹ, cuộn mượt 500+ game**, 5 tông màu gaming đổi tức thì, tìm nhanh toàn cục kiểu Spotlight (`Alt+Space`), Game Mode tối ưu laptop, đồng bộ đám mây OneDrive/Google Drive, tự động quét game & launcher khác, và **tự động cập nhật theo GitHub Releases**.
 
@@ -37,7 +37,11 @@ pip install pyinstaller
 *(Nếu máy có cài Inno Setup 6, script sẽ xuất thêm `NexusGameLauncher-Setup-vX.Y.Z.exe` cùng Portable `.zip` và `SHA256SUMS.txt` tại `dist\release\`.)*
 
 ## Tính năng nổi bật
-- **5 tông màu gaming đổi tức thì:** *Cyber Nebula*, *Obsidian Gold*, *ROG Crimson*, *Emerald Gaming*, *Nord Dịu Mắt*.
+- **5 tông màu gaming + Studio Tùy chỉnh Màu riêng (v0.0.7):** Chọn nhanh *Cyber Nebula*, *Obsidian Gold*, *ROG Crimson*, *Emerald Gaming*, *Nord Dịu Mắt* hoặc mở **`Tùy chỉnh màu...`** để tự phối 5 màu cốt lõi (Accent, Accent 2, Nút Chơi, Nền, Thẻ) kèm xem thử trực tiếp ngay trên app.
+- **App chạy kèm & Hồ sơ riêng từng game (v0.0.7):** Gắn ứng dụng tự mở kèm (VD: *Đấu Trường Chân Lý* tự bật *MetaTFT*, tùy chọn tự đóng khi thoát game), chỉnh **ưu tiên CPU** (`Normal` / `Above Normal` / `High`) và gắn **trạng thái chơi** (*Đang cày*, *Chơi hàng ngày*, *Đã phá đảo*, *Để dành*, *Tạm dừng*).
+- **Chọn nhiều game (Multi-Select) & Thao tác hàng loạt (v0.0.7):** Giữ `Ctrl`/`Shift` + click hoặc bật nút **`Chọn nhiều`** để đưa hàng loạt game vào thư mục, đổi trạng thái hoặc ẩn game trong 1 chạm.
+- **Library Doctor & Bảo vệ Laptop thông minh (v0.0.7):** 1 chạm phát hiện game mất tệp `.exe` & dọn ảnh bìa/icon rác thừa trong *Cài đặt → Thư viện & Cloud*; tự nhắc nhẹ trước khi chơi nếu pin < 20% chưa sạc hoặc RAM > 85%.
+- **Kiểm tra cập nhật nền định kỳ & Lịch sử phiên bản (v0.0.7):** Tự kiểm tra mỗi 4 giờ khi chạy ngầm và xem lại lịch sử các bản phát hành ngay trong hộp thoại Cập nhật.
 - **Quản lý Thư mục game nâng cao (v0.0.4 → v0.0.5):** Tạo, đổi tên, chọn màu nhận diện, mô tả, **sắp xếp thứ tự thư mục (Lên / Xuống)**, **kéo thả game trực tiếp vào thư mục trên Sidebar**, **chấm màu thư mục ngay trên thẻ game**, xóa thư mục (không làm mất game gốc) và tìm kiếm theo tên thư mục ở cả ô tìm kiếm chính lẫn **`Alt+Space` Quick Palette** (có tab lọc **`Thư mục`** riêng); sao lưu & đồng bộ đầy đủ qua JSON v3 / Cloud Sync.
 - **Thống kê giờ chơi & Lịch sử chơi (v0.0.5):** Trang **Thống kê** ngay trên Sidebar hiển thị 4 thẻ KPI tổng quan, **biểu đồ cột giờ chơi theo ngày (7 / 14 / 30 ngày có tooltip)**, **Top game chơi nhiều nhất**, **phân bổ theo nền tảng** và **lịch sử phiên chơi gần đây** (hỗ trợ chơi lại & xóa phiên chơi lỗi).
 - **Tự động quét game trên Windows:** Steam (VDF/ACF, legacy & 2025 `librarycache`, bỏ qua `Spacewar` & redistributables), Epic Games, Riot Games (tên tiếng Việt chuẩn & icon riêng từng game), HoYoPlay, Xbox / MS Store (`MicrosoftGame.config`), GOG Galaxy, Ubisoft Connect, EA App, Battle.net, lối tắt Desktop/Start Menu và thư mục game tự chọn.

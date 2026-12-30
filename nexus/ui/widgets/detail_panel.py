@@ -4,11 +4,13 @@ from typing import Optional
 from PyQt5.QtCore import QRectF, Qt, QTimer, pyqtSignal
 from PyQt5.QtGui import QColor, QFont, QLinearGradient, QPainter, QPainterPath, QPixmap
 from PyQt5.QtWidgets import (
+    QAction,
     QFrame,
     QGridLayout,
     QHBoxLayout,
     QInputDialog,
     QLabel,
+    QMenu,
     QPlainTextEdit,
     QPushButton,
     QScrollArea,
@@ -16,7 +18,7 @@ from PyQt5.QtWidgets import (
     QWidget,
 )
 
-from ...config import get_platform_info
+from ...config import COMPLETION_STATUSES, get_platform_info
 from ...icon_extractor import load_safe_pixmap
 from ...models import Game, GameFolder
 from ...utils import format_elapsed_clock, format_playtime, format_relative_time
@@ -118,6 +120,7 @@ class DetailPanel(QWidget):
     delete_requested = pyqtSignal(int)
     folder_add_requested = pyqtSignal(int)      # game_id
     folder_removed = pyqtSignal(int, int)       # game_id, folder_id
+    status_changed = pyqtSignal(int, str)       # game_id, status_key
 
     def __init__(self, parent: Optional[QWidget] = None):
         super().__init__(parent)
@@ -177,8 +180,14 @@ class DetailPanel(QWidget):
 
         self._plat_lbl = QLabel("")
         self._plat_lbl.setFixedHeight(22)
+        self._status_btn = QPushButton("Trạng thái ▾")
+        self._status_btn.setFixedHeight(22)
+        self._status_btn.setCursor(Qt.PointingHandCursor)
+        self._status_btn.clicked.connect(self._show_status_menu)
         plat_row = QHBoxLayout()
+        plat_row.setSpacing(6)
         plat_row.addWidget(self._plat_lbl)
+        plat_row.addWidget(self._status_btn)
         plat_row.addStretch()
         inner.addLayout(plat_row)
 
@@ -190,6 +199,12 @@ class DetailPanel(QWidget):
         self._play_btn.setCursor(Qt.PointingHandCursor)
         self._play_btn.clicked.connect(self._on_play_click)
         inner.addWidget(self._play_btn)
+
+        self._profile_lbl = QLabel("")
+        self._profile_lbl.setWordWrap(True)
+        self._profile_lbl.setStyleSheet("font-size: 11px; color: #38BDF8; font-weight: 600;")
+        self._profile_lbl.hide()
+        inner.addWidget(self._profile_lbl)
 
         # 3-column stats strip
         stats_row = QHBoxLayout()
@@ -356,6 +371,8 @@ class DetailPanel(QWidget):
             f"font-size: 11px; font-weight: 700; color: {pinfo['color']}; "
             f"background-color: {pinfo['bg_tint']}; border-radius: 6px; padding: 2px 9px;"
         )
+        self._update_status_btn(game.completion_status)
+        self._update_profile_lbl(game)
 
         self._update_play_btn()
         self._stat_time[1].setText(format_playtime(game.total_playtime_seconds))
@@ -378,6 +395,54 @@ class DetailPanel(QWidget):
         self._running = running
         self._elapsed = elapsed_seconds
         self._update_play_btn()
+
+    def _update_status_btn(self, status_key: str) -> None:
+        info = COMPLETION_STATUSES.get(status_key or "none", COMPLETION_STATUSES["none"])
+        c = QColor(info["color"])
+        bg = f"rgba({c.red()}, {c.green()}, {c.blue()}, 0.16)"
+        border = f"rgba({c.red()}, {c.green()}, {c.blue()}, 0.48)"
+        label = info["label"] if (status_key and status_key != "none") else "Trạng thái"
+        self._status_btn.setText(f"● {label} ▾")
+        self._status_btn.setStyleSheet(
+            f"QPushButton {{ background-color: {bg}; border: 1px solid {border}; border-radius: 6px; "
+            f"color: {info['color']}; font-size: 11px; font-weight: 700; padding: 0px 8px; }}"
+            f"QPushButton:hover {{ border-color: {info['color']}; }}"
+        )
+
+    def _update_profile_lbl(self, game: Game) -> None:
+        parts: list[str] = []
+        if game.companion_apps:
+            names = [str(a.get("name") or Path(a.get("path", "")).stem) for a in game.companion_apps[:2]]
+            extra = f" +{len(game.companion_apps) - 2}" if len(game.companion_apps) > 2 else ""
+            parts.append(f"Chạy kèm {', '.join(names)}{extra}")
+        if (game.cpu_priority or "normal") != "normal":
+            prio_txt = "High" if game.cpu_priority == "high" else "Above Normal"
+            parts.append(f"CPU {prio_txt}")
+        if parts:
+            self._profile_lbl.setText("Hồ sơ: " + " • ".join(parts))
+            self._profile_lbl.show()
+        else:
+            self._profile_lbl.hide()
+
+    def _show_status_menu(self) -> None:
+        if not self._game or self._game.id is None:
+            return
+        menu = QMenu(self)
+        cur = self._game.completion_status or "none"
+        for skey, sinfo in COMPLETION_STATUSES.items():
+            act = QAction(sinfo["label"], menu)
+            act.setCheckable(True)
+            act.setChecked(skey == cur)
+            act.triggered.connect(lambda checked=False, k=skey: self._apply_status(k))
+            menu.addAction(act)
+        menu.exec_(self._status_btn.mapToGlobal(self._status_btn.rect().bottomLeft()))
+
+    def _apply_status(self, status_key: str) -> None:
+        if not self._game or self._game.id is None:
+            return
+        self._game.completion_status = status_key
+        self._update_status_btn(status_key)
+        self.status_changed.emit(self._game.id, status_key)
 
     def _update_play_btn(self) -> None:
         if self._running:

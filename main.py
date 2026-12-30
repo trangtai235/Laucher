@@ -13,7 +13,7 @@ from nexus import APP_NAME, APP_USER_MODEL_ID
 from nexus.config import ASSETS_DIR, DB_PATH, ensure_directories
 from nexus.database import GameDatabase
 from nexus.ui.main_window import MainWindow
-from nexus.ui.theme import get_stylesheet
+from nexus.ui.theme import get_stylesheet, set_custom_theme_colors
 from nexus.utils import ensure_app_icons
 
 SINGLE_INSTANCE_KEY = "NexusGameLauncher_LocalIPC"
@@ -93,6 +93,7 @@ def main() -> int:
         local_server.listen(SINGLE_INSTANCE_KEY)
 
     db = GameDatabase(DB_PATH)
+    set_custom_theme_colors(db.get_setting("custom_theme_colors", {}))
     saved_theme = str(db.get_setting("theme_name", "cyber_nebula"))
     app.setStyleSheet(get_stylesheet(saved_theme))
     window = MainWindow(db, app_icon=app_icon)

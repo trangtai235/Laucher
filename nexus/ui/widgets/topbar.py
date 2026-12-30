@@ -9,7 +9,7 @@ from PyQt5.QtWidgets import (
     QWidget,
 )
 
-from ..theme import THEMES
+from ..theme import CUSTOM_THEME_KEY, get_all_themes
 
 SORT_OPTIONS = [
     ("recent", "Chơi gần đây"),
@@ -39,6 +39,7 @@ class TopBar(QWidget):
     search_changed = pyqtSignal(str)
     sort_changed = pyqtSignal(str)
     theme_changed = pyqtSignal(str)
+    customize_theme_requested = pyqtSignal()
     random_clicked = pyqtSignal()
     scan_clicked = pyqtSignal()
     add_clicked = pyqtSignal()
@@ -67,21 +68,21 @@ class TopBar(QWidget):
             "QComboBox::drop-down { width: 18px; }"
         )
 
-        # Theme picker with color swatches
+        # Theme picker with color swatches + custom theme studio option
+        self._last_theme_name = theme_name
         self.theme_combo = QComboBox()
-        self.theme_combo.setToolTip("Đổi tông màu giao diện tức thì")
+        self.theme_combo.setToolTip("Đổi tông màu giao diện tức thì hoặc tự tùy chỉnh màu riêng")
         self.theme_combo.setMinimumWidth(128)
         self.theme_combo.setMaximumWidth(144)
         self.theme_combo.setStyleSheet(compact_combo_css)
-        for tkey, tinfo in THEMES.items():
+        for tkey, tinfo in get_all_themes().items():
             short = tinfo["label"].split(" (")[0]
             self.theme_combo.addItem(_make_swatch_icon(tinfo["accent"], tinfo["accent2"]), short, tkey)
+        self.theme_combo.addItem("Tùy chỉnh màu...", "__customize__")
         tidx = self.theme_combo.findData(theme_name)
         if tidx >= 0:
             self.theme_combo.setCurrentIndex(tidx)
-        self.theme_combo.currentIndexChanged.connect(
-            lambda: self.theme_changed.emit(str(self.theme_combo.currentData()))
-        )
+        self.theme_combo.currentIndexChanged.connect(self._on_theme_combo_changed)
         layout.addWidget(self.theme_combo)
 
         # Sort combobox
@@ -144,7 +145,23 @@ class TopBar(QWidget):
         self.search_input.setFocus()
         self.search_input.selectAll()
 
+    def _on_theme_combo_changed(self) -> None:
+        val = str(self.theme_combo.currentData() or "")
+        if val == "__customize__":
+            self.set_theme_ui(self._last_theme_name)
+            self.customize_theme_requested.emit()
+            return
+        self._last_theme_name = val
+        self.theme_changed.emit(val)
+
+    def refresh_custom_swatch(self) -> None:
+        idx = self.theme_combo.findData(CUSTOM_THEME_KEY)
+        if idx >= 0:
+            custom_info = get_all_themes()[CUSTOM_THEME_KEY]
+            self.theme_combo.setItemIcon(idx, _make_swatch_icon(custom_info["accent"], custom_info["accent2"]))
+
     def set_theme_ui(self, theme_name: str) -> None:
+        self._last_theme_name = theme_name
         idx = self.theme_combo.findData(theme_name)
         if idx >= 0 and idx != self.theme_combo.currentIndex():
             self.theme_combo.blockSignals(True)

@@ -30,6 +30,9 @@ class Game:
     play_count: int = 0
     total_playtime_seconds: int = 0
     last_played_at: Optional[str] = None
+    completion_status: str = "none"  # none | playing | daily | completed | backlog | paused
+    cpu_priority: str = "normal"     # normal | above_normal | high
+    companion_apps: list[dict] = field(default_factory=list)  # [{"name": str, "path": str, "args": str, "auto_close": bool}]
     added_at: str = field(default_factory=now_iso)
     updated_at: str = field(default_factory=now_iso)
 

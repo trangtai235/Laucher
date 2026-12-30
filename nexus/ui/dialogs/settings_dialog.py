@@ -34,7 +34,7 @@ from ...utils import (
     is_windows_startup_enabled,
     set_windows_startup,
 )
-from ..theme import THEMES, get_current_theme_name
+from ..theme import get_all_themes, get_current_theme_name
 
 
 class _BatchArtworkWorker(QThread):
@@ -81,9 +81,11 @@ class _BatchArtworkWorker(QThread):
 class SettingsDialog(QDialog):
     library_changed = pyqtSignal()
     theme_changed = pyqtSignal(str)
+    customize_theme_requested = pyqtSignal()
     hotkey_changed = pyqtSignal(str)
     check_updates_requested = pyqtSignal()
     open_palette_requested = pyqtSignal()
+    open_doctor_requested = pyqtSignal()
 
     def __init__(self, db: GameDatabase, initial_tab: int = 0, update_result=None, parent=None):
         super().__init__(parent)
@@ -170,13 +172,18 @@ class SettingsDialog(QDialog):
         theme_row = QHBoxLayout()
         tlbl = QLabel("Tông màu giao diện:")
         self.theme_combo = QComboBox()
-        for tkey, tinfo in THEMES.items():
+        for tkey, tinfo in get_all_themes().items():
             self.theme_combo.addItem(tinfo["label"], tkey)
         tidx = self.theme_combo.findData(str(self.db.get_setting("theme_name", get_current_theme_name())))
         if tidx >= 0:
             self.theme_combo.setCurrentIndex(tidx)
+        btn_cust_theme = QPushButton("Tùy chỉnh màu...")
+        btn_cust_theme.setObjectName("SecondaryButton")
+        btn_cust_theme.setCursor(Qt.PointingHandCursor)
+        btn_cust_theme.clicked.connect(self.customize_theme_requested.emit)
         theme_row.addWidget(tlbl)
         theme_row.addWidget(self.theme_combo, 1)
+        theme_row.addWidget(btn_cust_theme)
         bl.addLayout(theme_row)
         lay.addWidget(beh_card)
 
@@ -265,6 +272,16 @@ class SettingsDialog(QDialog):
         self.chk_gm_batt.setChecked(bool(self.db.get_setting("game_mode_on_battery", False)))
         gl.addWidget(self.chk_gm_batt)
         lay.addWidget(gm_card)
+
+        guard_card, grl = self._card("BẢO VỆ LAPTOP THÔNG MINH")
+        self.chk_batt_warn = QCheckBox("Cảnh báo trước khi chơi nếu Pin yếu (< 20%) và chưa cắm sạc")
+        self.chk_batt_warn.setChecked(bool(self.db.get_setting("battery_warning_enabled", True)))
+        grl.addWidget(self.chk_batt_warn)
+
+        self.chk_ram_warn = QCheckBox("Cảnh báo trước khi chơi nếu RAM đang sử dụng cao (> 85%)")
+        self.chk_ram_warn.setChecked(bool(self.db.get_setting("ram_warning_enabled", True)))
+        grl.addWidget(self.chk_ram_warn)
+        lay.addWidget(guard_card)
 
         cache_card, cl = self._card("BỘ NHỚ ĐỆM ẢNH (LRU THUMBNAIL CACHE)")
         c_row = QHBoxLayout()
@@ -371,7 +388,12 @@ class SettingsDialog(QDialog):
         btn_exp.clicked.connect(self._export_json)
         btn_imp = QPushButton("Nhập JSON")
         btn_imp.clicked.connect(self._import_json)
+        btn_doc = QPushButton("Kiểm tra && Dọn rác")
+        btn_doc.setObjectName("SecondaryButton")
+        btn_doc.setCursor(Qt.PointingHandCursor)
+        btn_doc.clicked.connect(self.open_doctor_requested.emit)
         tr.addWidget(self._btn_auto_art)
+        tr.addWidget(btn_doc)
         tr.addWidget(btn_exp)
         tr.addWidget(btn_imp)
         tl.addLayout(tr)
@@ -518,6 +540,8 @@ class SettingsDialog(QDialog):
         self.db.set_setting("game_mode_trim_ram", self.chk_gm_trim.isChecked())
         self.db.set_setting("game_mode_power_boost", self.chk_gm_power.isChecked())
         self.db.set_setting("game_mode_on_battery", self.chk_gm_batt.isChecked())
+        self.db.set_setting("battery_warning_enabled", self.chk_batt_warn.isChecked())
+        self.db.set_setting("ram_warning_enabled", self.chk_ram_warn.isChecked())
 
         self.db.set_setting("cloud_sync_dir", self.cloud_dir_edit.text().strip())
         self.db.set_setting("cloud_sync_enabled", self.chk_cloud_auto.isChecked())

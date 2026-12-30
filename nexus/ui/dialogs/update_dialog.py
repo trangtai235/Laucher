@@ -28,6 +28,7 @@ from ...updater import (
     apply_source_zip_update,
     check_for_updates,
     download_release_file,
+    fetch_release_history,
     fetch_sha256sums,
     get_install_mode,
     get_install_mode_label,
@@ -127,6 +128,16 @@ class _GitPullWorker(QThread):
         self.done.emit(ok, msg)
 
 
+class _HistoryWorker(QThread):
+    done = pyqtSignal(list, str)  # list[ReleaseInfo], error_text
+
+    def run(self):
+        try:
+            self.done.emit(fetch_release_history(limit=8, timeout=8.0), "")
+        except Exception as exc:
+            self.done.emit([], str(exc))
+
+
 class UpdateDialog(QDialog):
     check_completed = pyqtSignal(object)  # UpdateCheckResult
     restart_requested = pyqtSignal(bool)  # True = MainWindow relaunches app; False = updater bat relaunches
@@ -155,6 +166,9 @@ class UpdateDialog(QDialog):
         self._check_worker: Optional[_CheckWorker] = None
         self._dl_worker: Optional[_DownloadWorker] = None
         self._git_worker: Optional[_GitPullWorker] = None
+        self._history_worker: Optional[_HistoryWorker] = None
+        self._showing_history = False
+        self._saved_notes_text = ""
 
         self._restart_timer = QTimer(self)
         self._restart_timer.setSingleShot(True)
@@ -262,6 +276,12 @@ class UpdateDialog(QDialog):
         self._btn_github.setCursor(Qt.PointingHandCursor)
         self._btn_github.clicked.connect(self._open_github)
         btn_row.addWidget(self._btn_github)
+
+        self._btn_history = QPushButton("Lịch sử phiên bản")
+        self._btn_history.setObjectName("SecondaryButton")
+        self._btn_history.setCursor(Qt.PointingHandCursor)
+        self._btn_history.clicked.connect(self._toggle_history)
+        btn_row.addWidget(self._btn_history)
 
         btn_row.addStretch()
 
@@ -615,9 +635,41 @@ class UpdateDialog(QDialog):
         url = self._release.html_url if self._release else GITHUB_RELEASES_URL
         webbrowser.open(url)
 
+    def _toggle_history(self) -> None:
+        if self._showing_history:
+            self._showing_history = False
+            self._btn_history.setText("Lịch sử phiên bản")
+            if self._saved_notes_text:
+                self._notes_edit.setPlainText(self._saved_notes_text)
+            return
+        self._saved_notes_text = self._notes_edit.toPlainText()
+        self._showing_history = True
+        self._btn_history.setText("Quay lại chi tiết")
+        self._btn_history.setEnabled(False)
+        self._notes_edit.setPlainText("Đang tải lịch sử các phiên bản từ GitHub Releases...")
+        self._history_worker = _HistoryWorker()
+        self._history_worker.done.connect(self._on_history_done)
+        self._history_worker.start()
+
+    def _on_history_done(self, items: list, err: str) -> None:
+        self._btn_history.setEnabled(True)
+        if err:
+            self._notes_edit.setPlainText(f"Không thể tải lịch sử phiên bản: {err}")
+            return
+        if not items:
+            self._notes_edit.setPlainText("Chưa có phiên bản phát hành nào trên GitHub.")
+            return
+        blocks: list[str] = []
+        for rel in items:
+            dt = rel.published_at[:10] if rel.published_at else ""
+            header = f"=== {rel.tag_name}" + (f" ({dt})" if dt else "") + " ==="
+            body = (rel.body or "(Không có ghi chú)").strip()
+            blocks.append(f"{header}\n{body}")
+        self._notes_edit.setPlainText("\n\n".join(blocks))
+
     def _stop_workers(self) -> None:
         self._restart_timer.stop()
-        for w in (self._check_worker, self._dl_worker, self._git_worker):
+        for w in (self._check_worker, self._dl_worker, self._git_worker, self._history_worker):
             if w is not None and w.isRunning():
                 w.requestInterruption()
                 w.wait(1500)

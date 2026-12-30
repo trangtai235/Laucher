@@ -110,6 +110,17 @@ class GameDatabase:
                 CREATE INDEX IF NOT EXISTS idx_game_folders_game ON game_folders(game_id);
                 """
             )
+            # Safe additive migrations for existing databases
+            cols = {
+                str(r["name"]).lower()
+                for r in self._conn.execute("PRAGMA table_info(games)").fetchall()
+            }
+            if "completion_status" not in cols:
+                self._conn.execute("ALTER TABLE games ADD COLUMN completion_status TEXT DEFAULT 'none'")
+            if "cpu_priority" not in cols:
+                self._conn.execute("ALTER TABLE games ADD COLUMN cpu_priority TEXT DEFAULT 'normal'")
+            if "companion_apps_json" not in cols:
+                self._conn.execute("ALTER TABLE games ADD COLUMN companion_apps_json TEXT DEFAULT '[]'")
 
     def close(self) -> None:
         try:
@@ -125,6 +136,14 @@ class GameDatabase:
                 tags = []
         except json.JSONDecodeError:
             tags = []
+        keys = set(row.keys())
+        raw_comp = row["companion_apps_json"] if "companion_apps_json" in keys else "[]"
+        try:
+            comp_apps = json.loads(raw_comp or "[]")
+            if not isinstance(comp_apps, list):
+                comp_apps = []
+        except json.JSONDecodeError:
+            comp_apps = []
         return Game(
             id=row["id"],
             title=row["title"] or "",
@@ -147,6 +166,9 @@ class GameDatabase:
             play_count=int(row["play_count"] or 0),
             total_playtime_seconds=int(row["total_playtime_seconds"] or 0),
             last_played_at=row["last_played_at"],
+            completion_status=str(row["completion_status"] or "none") if "completion_status" in keys else "none",
+            cpu_priority=str(row["cpu_priority"] or "normal") if "cpu_priority" in keys else "normal",
+            companion_apps=[c for c in comp_apps if isinstance(c, dict) and c.get("path")],
             added_at=row["added_at"] or "",
             updated_at=row["updated_at"] or "",
         )
@@ -168,8 +190,10 @@ class GameDatabase:
                     executable_path, launch_args, working_dir, install_dir,
                     cover_path, hero_path, icon_path, tags_json, notes,
                     rating, is_favorite, is_hidden, play_count,
-                    total_playtime_seconds, last_played_at, added_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    total_playtime_seconds, last_played_at,
+                    completion_status, cpu_priority, companion_apps_json,
+                    added_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     game.title.strip(),
@@ -192,6 +216,9 @@ class GameDatabase:
                     int(max(0, game.play_count)),
                     int(max(0, game.total_playtime_seconds)),
                     game.last_played_at,
+                    game.completion_status or "none",
+                    game.cpu_priority or "normal",
+                    json.dumps(game.companion_apps or [], ensure_ascii=False),
                     game.added_at,
                     game.updated_at,
                 ),
@@ -213,7 +240,9 @@ class GameDatabase:
                     executable_path=?, launch_args=?, working_dir=?, install_dir=?,
                     cover_path=?, hero_path=?, icon_path=?, tags_json=?, notes=?,
                     rating=?, is_favorite=?, is_hidden=?, play_count=?,
-                    total_playtime_seconds=?, last_played_at=?, updated_at=?
+                    total_playtime_seconds=?, last_played_at=?,
+                    completion_status=?, cpu_priority=?, companion_apps_json=?,
+                    updated_at=?
                 WHERE id=?
                 """,
                 (
@@ -237,6 +266,9 @@ class GameDatabase:
                     int(max(0, game.play_count)),
                     int(max(0, game.total_playtime_seconds)),
                     game.last_played_at,
+                    game.completion_status or "none",
+                    game.cpu_priority or "normal",
+                    json.dumps(game.companion_apps or [], ensure_ascii=False),
                     game.updated_at,
                     game.id,
                 ),
@@ -460,6 +492,9 @@ class GameDatabase:
                     "play_count": g.play_count,
                     "total_playtime_seconds": g.total_playtime_seconds,
                     "last_played_at": g.last_played_at,
+                    "completion_status": g.completion_status,
+                    "cpu_priority": g.cpu_priority,
+                    "companion_apps": g.companion_apps,
                     "added_at": g.added_at,
                 }
                 for g in games
@@ -545,6 +580,9 @@ class GameDatabase:
                     play_count=int(item.get("play_count", 0) or 0),
                     total_playtime_seconds=int(item.get("total_playtime_seconds", 0) or 0),
                     last_played_at=item.get("last_played_at"),
+                    completion_status=str(item.get("completion_status") or "none"),
+                    cpu_priority=str(item.get("cpu_priority") or "normal"),
+                    companion_apps=item.get("companion_apps", []) if isinstance(item.get("companion_apps"), list) else [],
                     added_at=item.get("added_at", now_iso()),
                 )
                 target_game = self.add_game(game)
@@ -820,6 +858,55 @@ class GameDatabase:
         with self._conn:
             for idx, fid in enumerate(unique_ids):
                 self._conn.execute("UPDATE folders SET sort_order=? WHERE id=?", (idx, fid))
+
+    # ---------- Bulk Operations (Multi-Select) ----------
+    def bulk_update_status(self, game_ids: list[int], status: str) -> int:
+        unique_ids = list(dict.fromkeys(int(gid) for gid in game_ids if gid is not None))
+        if not unique_ids:
+            return 0
+        ts = now_iso()
+        with self._conn:
+            self._conn.executemany(
+                "UPDATE games SET completion_status=?, updated_at=? WHERE id=?",
+                [(status or "none", ts, gid) for gid in unique_ids],
+            )
+        return len(unique_ids)
+
+    def bulk_set_hidden(self, game_ids: list[int], hidden: bool) -> int:
+        unique_ids = list(dict.fromkeys(int(gid) for gid in game_ids if gid is not None))
+        if not unique_ids:
+            return 0
+        ts = now_iso()
+        val = 1 if hidden else 0
+        with self._conn:
+            self._conn.executemany(
+                "UPDATE games SET is_hidden=?, updated_at=? WHERE id=?",
+                [(val, ts, gid) for gid in unique_ids],
+            )
+        return len(unique_ids)
+
+    def bulk_add_to_folder(self, game_ids: list[int], folder_id: int) -> int:
+        unique_ids = list(dict.fromkeys(int(gid) for gid in game_ids if gid is not None))
+        if not unique_ids:
+            return 0
+        ts = now_iso()
+        with self._conn:
+            self._conn.executemany(
+                "INSERT OR IGNORE INTO game_folders (game_id, folder_id, added_at) VALUES (?, ?, ?)",
+                [(gid, int(folder_id), ts) for gid in unique_ids],
+            )
+        return len(unique_ids)
+
+    def bulk_remove_from_folder(self, game_ids: list[int], folder_id: int) -> int:
+        unique_ids = list(dict.fromkeys(int(gid) for gid in game_ids if gid is not None))
+        if not unique_ids:
+            return 0
+        with self._conn:
+            self._conn.executemany(
+                "DELETE FROM game_folders WHERE game_id=? AND folder_id=?",
+                [(gid, int(folder_id)) for gid in unique_ids],
+            )
+        return len(unique_ids)
 
     # ---------- Playtime Analytics & History ----------
     def get_playtime_summary(self) -> dict[str, int]:

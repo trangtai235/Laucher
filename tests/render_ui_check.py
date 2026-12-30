@@ -28,10 +28,12 @@ from nexus.config import ASSETS_DIR, COVERS_DIR, ensure_directories
 from nexus.database import GameDatabase
 from nexus.models import Game, GameFolder, GameLauncherApp
 from nexus.ui.dialogs.folder_dialog import FolderEditorDialog, FolderManagerDialog
+from nexus.ui.dialogs.library_doctor_dialog import LibraryDoctorDialog
 from nexus.ui.dialogs.settings_dialog import SettingsDialog
+from nexus.ui.dialogs.theme_dialog import ThemeCustomizerDialog
 from nexus.ui.dialogs.update_dialog import UpdateDialog
 from nexus.ui.main_window import MainWindow
-from nexus.ui.theme import get_stylesheet
+from nexus.ui.theme import CUSTOM_THEME_KEY, get_stylesheet, set_custom_theme_colors
 from nexus.updater import GitUpdateInfo, ReleaseInfo, UpdateCheckResult
 from nexus.utils import ensure_app_icons
 
@@ -228,10 +230,45 @@ def main():
     pump(app, 14)
     win.grab().save(str(OUT_DIR / "ui_v005_stats_dashboard.png"))
 
+    # v0.0.7 Theme Studio, Custom Theme + Multi-Select Main Window, and Library Doctor
+    neon_cols = {"bg": "#080716", "surface": "#161233", "accent": "#EC4899", "accent2": "#06B6D4", "play": "#10B981"}
+    set_custom_theme_colors(neon_cols)
+    win.topbar.refresh_custom_swatch()
+    win.apply_theme(CUSTOM_THEME_KEY)
+
+    g1 = db.get_game(1)
+    g1.completion_status = "playing"
+    g1.cpu_priority = "high"
+    g1.companion_apps = [{"name": "MetaTFT", "path": r"C:\Apps\MetaTFT.exe", "args": "", "auto_close": True}]
+    db.update_game(g1)
+    win.reload_library(schedule_sync=False)
+
+    tdlg = ThemeCustomizerDialog(initial_colors=neon_cols, parent=win)
+    tdlg.show()
+    pump(app, 10)
+    tdlg.grab().save(str(OUT_DIR / "ui_v007_theme_studio.png"))
+    tdlg.close()
+
+    win.sidebar.select_collection("all")
+    win._on_sidebar_filter("collection", "all")
+    win._select_game(1)
+    win._btn_multi_select.setChecked(True)
+    win.grid_view.toggle_multi_select(1)
+    win.grid_view.toggle_multi_select(2)
+    pump(app, 14)
+    win.grab().save(str(OUT_DIR / "ui_v007_custom_theme_main.png"))
+    win._exit_multi_select()
+
+    doc_dlg = LibraryDoctorDialog(db, parent=win)
+    doc_dlg.show()
+    pump(app, 10)
+    doc_dlg.grab().save(str(OUT_DIR / "ui_v007_library_doctor.png"))
+    doc_dlg.close()
+
     win._force_quit = True
     win._cleanup_resources()
     tmp_data.cleanup()
-    print("Rendered v0.0.5 screenshots to:", OUT_DIR)
+    print("Rendered v0.0.7 screenshots to:", OUT_DIR)
 
 
 if __name__ == "__main__":

@@ -190,6 +190,7 @@ def paint_game_card_to_painter(
     cover_pm: Optional[QPixmap] = None,
     icon_pm: Optional[QPixmap] = None,
     folder_colors: Optional[list[str]] = None,
+    multi_checked: bool = False,
 ) -> None:
     """Shared DPI-proof renderer used by both GameCard widget and VirtualGameGridView delegate."""
     theme = get_current_theme()
@@ -352,8 +353,16 @@ def paint_game_card_to_painter(
         painter.setPen(QColor("#FFFFFF"))
         painter.drawText(rr, Qt.AlignCenter, f"● {format_elapsed_clock(elapsed_seconds)}")
 
-    # Favorite star button (top-right)
-    if game.is_favorite or hovered:
+    # Multi-select check badge OR Favorite star button (top-right)
+    if multi_checked:
+        fr = card_fav_rect(card_rect)
+        painter.setPen(QPen(QColor("#FFFFFF"), 1.6))
+        painter.setBrush(QColor(accent_hex))
+        painter.drawEllipse(fr)
+        painter.setFont(_make_px_font(14, bold=True))
+        painter.setPen(QColor(theme["accent_fg"]))
+        painter.drawText(fr, Qt.AlignCenter, "✓")
+    elif game.is_favorite or hovered:
         fr = card_fav_rect(card_rect)
         painter.setPen(Qt.NoPen)
         painter.setBrush(QColor(9, 12, 22, 210))
@@ -409,6 +418,8 @@ def paint_game_card_to_painter(
     # Luminous border
     if running:
         pen = QPen(QColor(play_hex), 2.4)
+    elif multi_checked:
+        pen = QPen(QColor(accent_hex), 2.8)
     elif selected:
         pen = QPen(QColor(accent_hex), 2.4)
     elif hovered:
