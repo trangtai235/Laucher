@@ -81,39 +81,77 @@ class _AutoArtWorker(QThread):
     progress = pyqtSignal(int, int, str)      # done, total, title
     finished_all = pyqtSignal(int, int)       # updated, total
 
-    def __init__(self, games: list[Game]):
+    def __init__(self, games: list[Game], db: Optional[GameDatabase] = None):
         super().__init__()
         self._games = games
+        self._db = db
 
     def run(self):
         from ..artwork_fetcher import download_artwork, search_game_artwork, should_auto_fetch_title
+        from ..supabase_sync import SupabaseSyncClient, compute_game_key, load_session_from_db
 
+        client = SupabaseSyncClient()
         total = len(self._games)
         updated = 0
-        for idx, g in enumerate(self._games, start=1):
-            if self.isInterruptionRequested():
-                break
-            self.progress.emit(idx, total, g.title)
-            if not should_auto_fetch_title(g.title):
-                continue
-            try:
-                results = search_game_artwork(g.title, timeout=6.0)
-                if not results:
+        try:
+            catalog: dict[str, dict] = {}
+            if total > 0:
+                keys = [compute_game_key(g) for g in self._games if should_auto_fetch_title(g.title)]
+                if keys:
+                    catalog = client.lookup_artwork_catalog(keys)
+            can_contribute = bool(self._db is not None and load_session_from_db(self._db) is not None)
+
+            for idx, g in enumerate(self._games, start=1):
+                if self.isInterruptionRequested():
+                    break
+                self.progress.emit(idx, total, g.title)
+                if not should_auto_fetch_title(g.title):
                     continue
-                first = results[0]
-                cover = download_artwork(
-                    first["cover_urls"], COVERS_DIR, f"auto_{g.id}_cov", (900, 1350), timeout=8.0
-                )
-                hero = ""
-                if not has_image_file(g.hero_path):
-                    hero = download_artwork(
-                        first["hero_urls"], HEROES_DIR, f"auto_{g.id}_hero", (1920, 700), timeout=8.0
-                    ) or ""
-                if cover or hero:
-                    self.item_updated.emit(g.id, cover or "", hero or "")
-                    updated += 1
-            except Exception:
-                continue
+                try:
+                    gkey = compute_game_key(g)
+                    hit = catalog.get(gkey)
+                    cover = ""
+                    hero = ""
+                    if hit:
+                        if hit.get("cover_url"):
+                            cover = download_artwork(
+                                [hit["cover_url"]], COVERS_DIR, f"auto_{g.id}_cov", (900, 1350), timeout=8.0
+                            ) or ""
+                        if hit.get("hero_url") and not has_image_file(g.hero_path):
+                            hero = download_artwork(
+                                [hit["hero_url"]], HEROES_DIR, f"auto_{g.id}_hero", (1920, 700), timeout=8.0
+                            ) or ""
+                    if not cover:
+                        results = search_game_artwork(g.title, timeout=6.0)
+                        if not results:
+                            if hero:
+                                self.item_updated.emit(g.id, "", hero)
+                                updated += 1
+                            continue
+                        first = results[0]
+                        cov_urls = list(first.get("cover_urls") or [])
+                        hero_urls = list(first.get("hero_urls") or [])
+                        cover = download_artwork(
+                            cov_urls, COVERS_DIR, f"auto_{g.id}_cov", (900, 1350), timeout=8.0
+                        ) or ""
+                        if not hero and not has_image_file(g.hero_path):
+                            hero = download_artwork(
+                                hero_urls, HEROES_DIR, f"auto_{g.id}_hero", (1920, 700), timeout=8.0
+                            ) or ""
+                        if can_contribute and self._db is not None and not hit and (cov_urls or hero_urls):
+                            best_cov = next((u for u in cov_urls if str(u).startswith("https://")), "")
+                            best_hero = next((u for u in hero_urls if str(u).startswith("https://")), "")
+                            if best_cov or best_hero:
+                                client.contribute_artwork_catalog(
+                                    self._db, g, best_cov, best_hero, source=str(first.get("source") or "nexus")
+                                )
+                    if cover or hero:
+                        self.item_updated.emit(g.id, cover or "", hero or "")
+                        updated += 1
+                except Exception:
+                    continue
+        finally:
+            client.close()
         self.finished_all.emit(updated, total)
 
 
@@ -155,19 +193,24 @@ class _SaveBackupWorker(QThread):
 class _AccountSyncWorker(QThread):
     finished_sync = pyqtSignal(bool, str, dict)
 
-    def __init__(self, db: GameDatabase):
+    def __init__(self, db: GameDatabase, force: bool = True):
         super().__init__()
         self._db = db
+        self._force = bool(force)
 
     def run(self):
+        client = None
         try:
             from ..supabase_sync import SupabaseSyncClient
 
             client = SupabaseSyncClient()
-            ok, msg, stats = client.sync_library(self._db, app_version=APP_VERSION)
+            ok, msg, stats = client.sync_library(self._db, app_version=APP_VERSION, force=self._force)
             self.finished_sync.emit(ok, msg, stats if isinstance(stats, dict) else {})
         except Exception as exc:
             self.finished_sync.emit(False, str(exc), {})
+        finally:
+            if client is not None:
+                client.close()
 
 
 class _WallpaperHost(QWidget):
@@ -237,9 +280,12 @@ class MainWindow(QMainWindow):
         self._force_quit = False
         self._cleaned_up = False
         self._games_cache: list[Game] = []
+        self._games_by_id: dict[int, Game] = {}
         self._search_index: dict[int, str] = {}
         self._launchers_cache: list[GameLauncherApp] = []
+        self._launchers_by_id: dict[int, GameLauncherApp] = {}
         self._folders_cache: list[GameFolder] = []
+        self._folders_by_id: dict[int, GameFolder] = {}
         self._folder_games_map: dict[int, set[int]] = {}
         self._filtered_games: list[Game] = []
         self._selected_game_id: Optional[int] = None
@@ -267,7 +313,7 @@ class MainWindow(QMainWindow):
 
         self._cloud_sync_timer = QTimer(self)
         self._cloud_sync_timer.setSingleShot(True)
-        self._cloud_sync_timer.setInterval(5000)
+        self._cloud_sync_timer.setInterval(8000)
         self._cloud_sync_timer.timeout.connect(self._flush_cloud_sync)
 
         self._view_mode = str(self.db.get_setting("view_mode", "grid"))
@@ -1040,6 +1086,7 @@ class MainWindow(QMainWindow):
             email=prof.email,
             avatar_color=prof.avatar_color,
             status_text=st,
+            avatar_local_path=str(self.db.get_setting("account_avatar_local", "") or ""),
         )
 
     def _open_account_dialog(self) -> None:
@@ -1054,9 +1101,9 @@ class MainWindow(QMainWindow):
     def _auto_sync_account_on_startup(self) -> None:
         if self._low_ram_mode:
             return
-        self._start_account_sync_worker()
+        self._start_account_sync_worker(force=True)
 
-    def _start_account_sync_worker(self) -> None:
+    def _start_account_sync_worker(self, force: bool = False) -> None:
         from ..supabase_sync import load_session_from_db
 
         if self._cleaned_up:
@@ -1068,14 +1115,23 @@ class MainWindow(QMainWindow):
         if self._supabase_sync_worker is not None and self._supabase_sync_worker.isRunning():
             return
         self._refresh_sidebar_account(status_override="● Đang đồng bộ...")
-        self._supabase_sync_worker = _AccountSyncWorker(self.db)
+        self._supabase_sync_worker = _AccountSyncWorker(self.db, force=force)
         self._supabase_sync_worker.finished_sync.connect(self._on_account_sync_done)
         self._supabase_sync_worker.start()
 
     def _on_account_sync_done(self, ok: bool, _msg: str, stats: dict) -> None:
         self._refresh_sidebar_account(status_override="" if ok else "● Lỗi đồng bộ")
-        if ok and isinstance(stats, dict) and (
-            stats.get("pulled_games", 0) > 0 or stats.get("pulled_folders", 0) > 0
+        if not ok or not isinstance(stats, dict) or stats.get("skipped"):
+            return
+        if stats.get("theme_synced"):
+            set_custom_theme_colors(self.db.get_setting("custom_theme_colors", {}))
+            synced_theme = str(self.db.get_setting("theme_name", self._theme_name) or self._theme_name)
+            self.topbar.refresh_custom_swatch()
+            self.apply_theme(synced_theme)
+        if (
+            stats.get("pulled_games", 0) > 0
+            or stats.get("pulled_folders", 0) > 0
+            or stats.get("pulled_launchers", 0) > 0
         ):
             self.reload_library(schedule_sync=False)
 
@@ -1256,16 +1312,51 @@ class MainWindow(QMainWindow):
     # ---------- Library & Launchers Refresh ----------
     def reload_library(self, schedule_sync: bool = True) -> None:
         self._games_cache = self.db.list_games(include_hidden=True)
+        self._games_by_id = {g.id: g for g in self._games_cache if g.id is not None}
         self._launchers_cache = self.db.list_launchers(pinned_only=False)
+        self._launchers_by_id = {l.id: l for l in self._launchers_cache if l.id is not None}
         self._folders_cache = self.db.list_folders()
+        self._folders_by_id = {f.id: f for f in self._folders_cache if f.id is not None}
         self._folder_games_map = self.db.get_all_game_folder_map()
-        folder_counts = self.db.get_folder_counts(include_hidden=False)
+
+        visible_ids: set[int] = set()
+        platform_counts: dict[str, int] = {}
+        tag_counts_map: dict[str, int] = {}
+        hidden_cnt = 0
+        recent_cnt = 0
+        fav_cnt = 0
+        played_cnt = 0
+        missing_art = 0
+        for g in self._games_cache:
+            if g.is_hidden:
+                hidden_cnt += 1
+                continue
+            if g.id is not None:
+                visible_ids.add(g.id)
+            if g.last_played_at:
+                recent_cnt += 1
+            if g.is_favorite:
+                fav_cnt += 1
+            if g.total_playtime_seconds > 0 or g.play_count > 0:
+                played_cnt += 1
+            if not has_image_file(g.cover_path):
+                missing_art += 1
+            platform_counts[g.platform] = platform_counts.get(g.platform, 0) + 1
+            for t in g.tags:
+                name = str(t).strip()
+                if name:
+                    tag_counts_map[name] = tag_counts_map.get(name, 0) + 1
+        tag_counts = sorted(tag_counts_map.items(), key=lambda x: (-x[1], x[0].lower()))
+
+        folder_counts: dict[int, int] = {}
         folder_colors_map: dict[int, list[str]] = {}
         game_folder_names: dict[int, list[str]] = {}
         for f in self._folders_cache:
             if f.id is None:
                 continue
-            for gid in self._folder_games_map.get(f.id, set()):
+            gids = self._folder_games_map.get(f.id, set())
+            folder_counts[f.id] = sum(1 for gid in gids if gid in visible_ids)
+            for gid in gids:
                 folder_colors_map.setdefault(gid, []).append(f.color or "#38BDF8")
                 game_folder_names.setdefault(gid, []).append(f.name)
         self.grid_view.set_folder_colors_map(folder_colors_map)
@@ -1280,21 +1371,16 @@ class MainWindow(QMainWindow):
             for g in self._games_cache if g.id is not None
         }
 
-        visible = [g for g in self._games_cache if not g.is_hidden]
-        hidden = [g for g in self._games_cache if g.is_hidden]
-        recent = [g for g in visible if g.last_played_at]
-        favs = [g for g in visible if g.is_favorite]
-        played_cnt = sum(1 for g in visible if g.total_playtime_seconds > 0 or g.play_count > 0)
         running_ids = self.launcher.running_game_ids()
 
         self.sidebar.update_counts(
-            total=len(visible),
-            recent=len(recent),
-            favorites=len(favs),
+            total=len(visible_ids),
+            recent=recent_cnt,
+            favorites=fav_cnt,
             running=len(running_ids),
-            hidden=len(hidden),
-            platform_counts=self.db.get_platform_counts(),
-            tag_counts=self.db.get_all_tags(),
+            hidden=hidden_cnt,
+            platform_counts=platform_counts,
+            tag_counts=tag_counts,
             launcher_count=len(self._launchers_cache),
             folders=[(f, folder_counts.get(f.id, 0)) for f in self._folders_cache if f.id is not None],
             stats_count=played_cnt,
@@ -1307,7 +1393,6 @@ class MainWindow(QMainWindow):
             self._launchers_view.set_launchers(self._launchers_cache)
             self._launchers_view_dirty = False
 
-        missing_art = sum(1 for g in visible if not has_image_file(g.cover_path))
         if missing_art > 0 and (self._art_worker is None or not self._art_worker.isRunning()):
             self._btn_fetch_missing.setText(f"Tải ảnh bìa thiếu ({missing_art})")
             self._btn_fetch_missing.setEnabled(True)
@@ -1334,12 +1419,12 @@ class MainWindow(QMainWindow):
             self._schedule_cloud_sync()
 
     def _get_game(self, game_id: int) -> Optional[Game]:
-        return next((g for g in self._games_cache if g.id == game_id), None)
+        return self._games_by_id.get(game_id)
 
     def _get_folder(self, folder_id: Optional[int]) -> Optional[GameFolder]:
         if folder_id is None:
             return None
-        return next((f for f in self._folders_cache if f.id == folder_id), None)
+        return self._folders_by_id.get(folder_id)
 
     def _get_game_folders(self, game_id: Optional[int]) -> list[GameFolder]:
         if game_id is None:
@@ -1350,7 +1435,7 @@ class MainWindow(QMainWindow):
         ]
 
     def _get_launcher(self, launcher_id: int) -> Optional[GameLauncherApp]:
-        return next((l for l in self._launchers_cache if l.id == launcher_id), None)
+        return self._launchers_by_id.get(launcher_id)
 
     def _apply_filter_and_render(self) -> None:
         show_dock = bool(self.db.get_setting("show_launcher_dock", True))
@@ -1558,7 +1643,7 @@ class MainWindow(QMainWindow):
         self._btn_fetch_missing.setEnabled(False)
         self._btn_fetch_missing.setText(f"Đang tải 0/{len(targets)}...")
         self._btn_fetch_missing.show()
-        self._art_worker = _AutoArtWorker(targets)
+        self._art_worker = _AutoArtWorker(targets, db=self.db)
         self._art_worker.progress.connect(
             lambda done, total, title: self._btn_fetch_missing.setText(f"Đang tải {done}/{total}...")
         )

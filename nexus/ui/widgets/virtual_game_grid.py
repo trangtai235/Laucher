@@ -159,6 +159,7 @@ class VirtualGameGridView(QListView):
         self.setWrapping(True)
         self.setUniformItemSizes(True)
         self.setVerticalScrollMode(QAbstractItemView.ScrollPerPixel)
+        self.verticalScrollBar().setSingleStep(26)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.setSelectionMode(QAbstractItemView.SingleSelection)
         self.setEditTriggers(QAbstractItemView.NoEditTriggers)
@@ -182,8 +183,14 @@ class VirtualGameGridView(QListView):
         get_pixmap_cache().image_ready.connect(self._schedule_repaint)
 
     def _schedule_repaint(self, _path: str = "") -> None:
-        if not self._repaint_timer.isActive():
+        if self.isVisible() and not self._repaint_timer.isActive():
             self._repaint_timer.start()
+
+    def _update_row(self, row: int) -> None:
+        if 0 <= row < self._model.rowCount():
+            rect = self.visualRect(self._model.index(row, 0))
+            if rect.isValid():
+                self.viewport().update(rect)
 
     def _sync_grid_size(self) -> None:
         cw, ch = CARD_SIZES.get(self.card_size, CARD_SIZES["medium"])
@@ -213,8 +220,14 @@ class VirtualGameGridView(QListView):
         self.viewport().update()
 
     def set_selected_id(self, game_id: Optional[int]) -> None:
+        old_id = self.selected_game_id
+        if old_id == game_id:
+            return
         self.selected_game_id = game_id
-        self.viewport().update()
+        if old_id is not None:
+            self._update_row(self._model.row_for_id(old_id))
+        if game_id is not None:
+            self._update_row(self._model.row_for_id(game_id))
 
     def set_running_state(self, game_id: int, running: bool, elapsed_seconds: int = 0) -> None:
         if running:
@@ -330,11 +343,13 @@ class VirtualGameGridView(QListView):
         idx = self.indexAt(event.pos())
         new_row = idx.row() if idx.isValid() and self._card_rect_for_index(idx).contains(event.pos()) else -1
         if new_row != self.hovered_row:
+            old_row = self.hovered_row
             self.hovered_row = new_row
             self.viewport().setCursor(
                 QCursor(Qt.PointingHandCursor if new_row >= 0 else Qt.ArrowCursor)
             )
-            self.viewport().update()
+            self._update_row(old_row)
+            self._update_row(new_row)
         super().mouseMoveEvent(event)
 
     def mouseReleaseEvent(self, event):
@@ -344,8 +359,9 @@ class VirtualGameGridView(QListView):
 
     def leaveEvent(self, event):
         if self.hovered_row != -1:
+            old_row = self.hovered_row
             self.hovered_row = -1
-            self.viewport().update()
+            self._update_row(old_row)
         super().leaveEvent(event)
 
     def mousePressEvent(self, event):
@@ -384,9 +400,12 @@ class VirtualGameGridView(QListView):
                     self._last_clicked_row = idx.row()
                     self._drag_start_pos = event.pos()
                     self._drag_game_id = game.id
+                    old_sel = self.selected_game_id
                     self.selected_game_id = game.id
                     self.game_clicked.emit(game.id)
-                    self.viewport().update()
+                    if old_sel is not None and old_sel != game.id:
+                        self._update_row(self._model.row_for_id(old_sel))
+                    self._update_row(idx.row())
                     return
         super().mousePressEvent(event)
 

@@ -50,15 +50,15 @@ class TopBar(QWidget):
     def __init__(self, sort_by: str = "recent", theme_name: str = "cyber_nebula", parent=None):
         super().__init__(parent)
         self.setObjectName("TopBar")
-        self.setFixedHeight(60)
+        self.setFixedHeight(56)
 
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(12, 11, 14, 11)
-        layout.setSpacing(6)
+        layout.setContentsMargins(10, 9, 10, 9)
+        layout.setSpacing(4)
 
         btn_sb = QPushButton("☰")
         btn_sb.setObjectName("GhostButton")
-        btn_sb.setFixedSize(32, 34)
+        btn_sb.setFixedSize(30, 34)
         btn_sb.setStyleSheet("font-size: 15px; font-weight: 700; padding: 0px;")
         btn_sb.setToolTip("Thu gọn / Mở rộng thanh bên (Ctrl+B)")
         btn_sb.setCursor(Qt.PointingHandCursor)
@@ -71,21 +71,23 @@ class TopBar(QWidget):
         self.search_input.setPlaceholderText("Tìm... (Ctrl+K)")
         self.search_input.setToolTip("Tìm nhanh theo tên game, thẻ thể loại, nền tảng hoặc tên thư mục (Ctrl+K)")
         self.search_input.setClearButtonEnabled(True)
-        self.search_input.setMinimumWidth(120)
+        self.search_input.setMinimumWidth(90)
+        self.search_input.setFixedHeight(34)
         self.search_input.textChanged.connect(self.search_changed.emit)
         layout.addWidget(self.search_input, 2)
 
         compact_combo_css = (
-            "QComboBox { padding: 5px 4px 5px 8px; font-size: 12px; }"
-            "QComboBox::drop-down { width: 16px; }"
+            "QComboBox { padding: 4px 16px 4px 6px; font-size: 11px; min-height: 24px; }"
+            "QComboBox::drop-down { width: 16px; border: none; }"
         )
 
         # Theme picker with color swatches + custom theme studio option
         self._last_theme_name = theme_name
         self.theme_combo = QComboBox()
         self.theme_combo.setToolTip("Đổi tông màu giao diện tức thì hoặc tự tùy chỉnh màu riêng")
-        self.theme_combo.setMinimumWidth(118)
-        self.theme_combo.setMaximumWidth(134)
+        self.theme_combo.setMinimumWidth(106)
+        self.theme_combo.setMaximumWidth(118)
+        self.theme_combo.setFixedHeight(34)
         self.theme_combo.setStyleSheet(compact_combo_css)
         for tkey, tinfo in get_all_themes().items():
             short = tinfo["label"].split(" (")[0]
@@ -99,8 +101,9 @@ class TopBar(QWidget):
 
         # Sort combobox
         self.sort_combo = QComboBox()
-        self.sort_combo.setMinimumWidth(104)
-        self.sort_combo.setMaximumWidth(116)
+        self.sort_combo.setMinimumWidth(102)
+        self.sort_combo.setMaximumWidth(114)
+        self.sort_combo.setFixedHeight(34)
         self.sort_combo.setStyleSheet(compact_combo_css)
         for key, label in SORT_OPTIONS:
             self.sort_combo.addItem(label, key)
@@ -112,12 +115,13 @@ class TopBar(QWidget):
         )
         layout.addWidget(self.sort_combo)
 
-        btn_compact_css = "padding: 5px 9px; font-size: 12px;"
-        btn_bold_css = "padding: 5px 9px; font-size: 12px; font-weight: 700; border-radius: 9px;"
+        btn_compact_css = "padding: 4px 7px; font-size: 11px;"
+        btn_bold_css = "padding: 4px 8px; font-size: 11px; font-weight: 700; border-radius: 9px;"
 
         # Action buttons
         btn_random = QPushButton("Ngẫu nhiên")
         btn_random.setObjectName("SecondaryButton")
+        btn_random.setFixedHeight(34)
         btn_random.setStyleSheet(btn_compact_css)
         btn_random.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
         btn_random.setToolTip("Chọn ngẫu nhiên 1 game để chơi hôm nay (Ctrl+R)")
@@ -127,6 +131,7 @@ class TopBar(QWidget):
 
         btn_scan = QPushButton("Quét game")
         btn_scan.setObjectName("SecondaryButton")
+        btn_scan.setFixedHeight(34)
         btn_scan.setStyleSheet(btn_compact_css)
         btn_scan.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
         btn_scan.setToolTip("Tự động tìm game đã cài trên laptop (F5)")
@@ -137,6 +142,7 @@ class TopBar(QWidget):
         # Hidden-by-default update pill (shown when a newer GitHub Release or commit is detected)
         self._btn_update = QPushButton("Có bản mới")
         self._btn_update.setObjectName("PlayButton")
+        self._btn_update.setFixedHeight(34)
         self._btn_update.setStyleSheet(btn_bold_css)
         self._btn_update.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
         self._btn_update.setCursor(Qt.PointingHandCursor)
@@ -146,6 +152,7 @@ class TopBar(QWidget):
 
         btn_add = QPushButton("+ Thêm game")
         btn_add.setObjectName("AccentButton")
+        btn_add.setFixedHeight(34)
         btn_add.setStyleSheet(btn_bold_css)
         btn_add.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
         btn_add.setToolTip("Thêm game thủ công (Ctrl+N)")

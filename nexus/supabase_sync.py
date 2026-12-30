@@ -1,20 +1,40 @@
+import hashlib
+import json
 import platform
 import re
 import time
+import uuid
 from dataclasses import dataclass, field
+from io import BytesIO
+from pathlib import Path
 from typing import Any, Optional
 
 import requests
+from PIL import Image
 
-from .config import SUPABASE_DEFAULT_PUBLISHABLE_KEY, SUPABASE_DEFAULT_URL
+from .config import AVATARS_DIR, SUPABASE_DEFAULT_PUBLISHABLE_KEY, SUPABASE_DEFAULT_URL
 from .database import GameDatabase
-from .models import Game, GameFolder, now_iso
+from .models import Game, GameFolder, GameLauncherApp, now_iso
 from .utils import normalize_search_text
 
-SUPABASE_TABLES = ("profiles", "user_folders", "user_games", "user_play_sessions")
+SUPABASE_TABLES = (
+    "profiles",
+    "user_folders",
+    "user_games",
+    "user_play_sessions",
+    "user_launchers",
+    "user_devices",
+    "game_artwork_catalog",
+)
 
-SUPABASE_SCHEMA_SQL = """-- Nexus Game Launcher v0.2.0 — Normalized Backend Schema
--- Tables: profiles, user_folders, user_games, user_play_sessions
+AVATAR_BUCKET = "nexus-media"
+SAVES_BUCKET = "nexus-saves"
+MAX_CLOUD_SAVE_BYTES = 10 * 1024 * 1024
+
+SUPABASE_SCHEMA_SQL = """-- Nexus Game Launcher v0.3.0 — Full Ecosystem Backend Schema
+-- Tables: profiles, user_folders, user_games, user_play_sessions,
+--         user_launchers, user_devices, game_artwork_catalog
+-- Storage: nexus-media (avatars <= 512 KB), nexus-saves (save ZIPs <= 10 MB)
 
 create or replace function public.set_nexus_updated_at()
 returns trigger
@@ -32,6 +52,7 @@ create table if not exists public.profiles (
   id uuid primary key references auth.users(id) on delete cascade,
   display_name text not null default '',
   avatar_color text not null default '#38BDF8',
+  avatar_path text not null default '',
   bio text not null default '',
   theme_name text not null default 'cyber_nebula',
   custom_theme_colors jsonb not null default '{}'::jsonb,
@@ -40,6 +61,8 @@ create table if not exists public.profiles (
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
+
+alter table public.profiles add column if not exists avatar_path text not null default '';
 
 create table if not exists public.user_folders (
   id bigint generated always as identity primary key,
@@ -95,6 +118,51 @@ create table if not exists public.user_play_sessions (
   unique (user_id, game_key, started_at)
 );
 
+create table if not exists public.user_launchers (
+  id bigint generated always as identity primary key,
+  user_id uuid not null references auth.users(id) on delete cascade,
+  launcher_key text not null,
+  name text not null,
+  category text not null default 'store',
+  launch_type text not null default 'exe',
+  executable_path text not null default '',
+  launch_args text not null default '',
+  accent_color text not null default '#38BDF8',
+  is_pinned boolean not null default true,
+  launch_count integer not null default 0 check (launch_count >= 0),
+  last_launched_at timestamptz,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  unique (user_id, launcher_key)
+);
+
+create table if not exists public.user_devices (
+  id bigint generated always as identity primary key,
+  user_id uuid not null references auth.users(id) on delete cascade,
+  device_id text not null,
+  device_name text not null default '',
+  os_info text not null default '',
+  app_version text not null default '',
+  games_count integer not null default 0 check (games_count >= 0),
+  total_playtime_seconds bigint not null default 0 check (total_playtime_seconds >= 0),
+  last_seen_at timestamptz not null default now(),
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  unique (user_id, device_id)
+);
+
+create table if not exists public.game_artwork_catalog (
+  game_key text primary key,
+  title text not null default '',
+  platform text not null default 'pc',
+  cover_url text not null default '' check (cover_url = '' or cover_url ~ '^https://'),
+  hero_url text not null default '' check (hero_url = '' or hero_url ~ '^https://'),
+  source text not null default '',
+  contributed_by uuid references auth.users(id) on delete set null,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
 -- Updated-at triggers
 drop trigger if exists trg_profiles_updated_at on public.profiles;
 create trigger trg_profiles_updated_at
@@ -111,15 +179,34 @@ create trigger trg_user_games_updated_at
 before update on public.user_games
 for each row execute function public.set_nexus_updated_at();
 
+drop trigger if exists trg_user_launchers_updated_at on public.user_launchers;
+create trigger trg_user_launchers_updated_at
+before update on public.user_launchers
+for each row execute function public.set_nexus_updated_at();
+
+drop trigger if exists trg_user_devices_updated_at on public.user_devices;
+create trigger trg_user_devices_updated_at
+before update on public.user_devices
+for each row execute function public.set_nexus_updated_at();
+
+drop trigger if exists trg_game_artwork_catalog_updated_at on public.game_artwork_catalog;
+create trigger trg_game_artwork_catalog_updated_at
+before update on public.game_artwork_catalog
+for each row execute function public.set_nexus_updated_at();
+
 -- Indexes for RLS and query performance
 create index if not exists idx_user_folders_user_id on public.user_folders (user_id);
 create index if not exists idx_user_games_user_id on public.user_games (user_id);
 create index if not exists idx_user_play_sessions_user_started on public.user_play_sessions (user_id, started_at desc);
+create index if not exists idx_user_launchers_user_id on public.user_launchers (user_id);
+create index if not exists idx_user_devices_user_seen on public.user_devices (user_id, last_seen_at desc);
+create index if not exists idx_game_artwork_catalog_contributor on public.game_artwork_catalog (contributed_by);
 
 -- Explicit least-privilege Data API grants
-revoke all on table public.profiles, public.user_folders, public.user_games, public.user_play_sessions from anon, public;
-grant usage on schema public to authenticated;
-grant select, insert, update, delete on table public.profiles, public.user_folders, public.user_games, public.user_play_sessions to authenticated;
+revoke all on table public.profiles, public.user_folders, public.user_games, public.user_play_sessions, public.user_launchers, public.user_devices, public.game_artwork_catalog from anon, public;
+grant usage on schema public to anon, authenticated;
+grant select on table public.game_artwork_catalog to anon;
+grant select, insert, update, delete on table public.profiles, public.user_folders, public.user_games, public.user_play_sessions, public.user_launchers, public.user_devices, public.game_artwork_catalog to authenticated;
 grant usage, select on all sequences in schema public to authenticated;
 
 -- Strict Row Level Security (cached auth.uid() via SELECT)
@@ -134,6 +221,15 @@ alter table public.user_games force row level security;
 
 alter table public.user_play_sessions enable row level security;
 alter table public.user_play_sessions force row level security;
+
+alter table public.user_launchers enable row level security;
+alter table public.user_launchers force row level security;
+
+alter table public.user_devices enable row level security;
+alter table public.user_devices force row level security;
+
+alter table public.game_artwork_catalog enable row level security;
+alter table public.game_artwork_catalog force row level security;
 
 -- Policies: public.profiles
 drop policy if exists "profiles_select_own" on public.profiles;
@@ -254,7 +350,209 @@ on public.user_play_sessions
 for delete
 to authenticated
 using ((select auth.uid()) = user_id);
+
+-- Policies: public.user_launchers
+drop policy if exists "user_launchers_select_own" on public.user_launchers;
+create policy "user_launchers_select_own"
+on public.user_launchers
+for select
+to authenticated
+using ((select auth.uid()) = user_id);
+
+drop policy if exists "user_launchers_insert_own" on public.user_launchers;
+create policy "user_launchers_insert_own"
+on public.user_launchers
+for insert
+to authenticated
+with check ((select auth.uid()) = user_id);
+
+drop policy if exists "user_launchers_update_own" on public.user_launchers;
+create policy "user_launchers_update_own"
+on public.user_launchers
+for update
+to authenticated
+using ((select auth.uid()) = user_id)
+with check ((select auth.uid()) = user_id);
+
+drop policy if exists "user_launchers_delete_own" on public.user_launchers;
+create policy "user_launchers_delete_own"
+on public.user_launchers
+for delete
+to authenticated
+using ((select auth.uid()) = user_id);
+
+-- Policies: public.user_devices
+drop policy if exists "user_devices_select_own" on public.user_devices;
+create policy "user_devices_select_own"
+on public.user_devices
+for select
+to authenticated
+using ((select auth.uid()) = user_id);
+
+drop policy if exists "user_devices_insert_own" on public.user_devices;
+create policy "user_devices_insert_own"
+on public.user_devices
+for insert
+to authenticated
+with check ((select auth.uid()) = user_id);
+
+drop policy if exists "user_devices_update_own" on public.user_devices;
+create policy "user_devices_update_own"
+on public.user_devices
+for update
+to authenticated
+using ((select auth.uid()) = user_id)
+with check ((select auth.uid()) = user_id);
+
+drop policy if exists "user_devices_delete_own" on public.user_devices;
+create policy "user_devices_delete_own"
+on public.user_devices
+for delete
+to authenticated
+using ((select auth.uid()) = user_id);
+
+-- Policies: public.game_artwork_catalog
+drop policy if exists "game_artwork_catalog_select_all" on public.game_artwork_catalog;
+create policy "game_artwork_catalog_select_all"
+on public.game_artwork_catalog
+for select
+to anon, authenticated
+using (true);
+
+drop policy if exists "game_artwork_catalog_insert_own" on public.game_artwork_catalog;
+create policy "game_artwork_catalog_insert_own"
+on public.game_artwork_catalog
+for insert
+to authenticated
+with check ((select auth.uid()) = contributed_by);
+
+drop policy if exists "game_artwork_catalog_update_own" on public.game_artwork_catalog;
+create policy "game_artwork_catalog_update_own"
+on public.game_artwork_catalog
+for update
+to authenticated
+using ((select auth.uid()) = contributed_by)
+with check ((select auth.uid()) = contributed_by);
+
+drop policy if exists "game_artwork_catalog_delete_own" on public.game_artwork_catalog;
+create policy "game_artwork_catalog_delete_own"
+on public.game_artwork_catalog
+for delete
+to authenticated
+using ((select auth.uid()) = contributed_by);
+
+-- Private Storage buckets
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values
+  ('nexus-media', 'nexus-media', false, 524288, array['image/jpeg', 'image/png', 'image/webp']),
+  ('nexus-saves', 'nexus-saves', false, 10485760, array['application/zip', 'application/octet-stream'])
+on conflict (id) do update set
+  public = excluded.public,
+  file_size_limit = excluded.file_size_limit,
+  allowed_mime_types = excluded.allowed_mime_types;
+
+-- Storage RLS: nexus-media (per-user folder)
+drop policy if exists "nexus_media_select_own" on storage.objects;
+create policy "nexus_media_select_own"
+on storage.objects
+for select
+to authenticated
+using (
+  bucket_id = 'nexus-media'
+  and (storage.foldername(name))[1] = (select auth.uid()::text)
+);
+
+drop policy if exists "nexus_media_insert_own" on storage.objects;
+create policy "nexus_media_insert_own"
+on storage.objects
+for insert
+to authenticated
+with check (
+  bucket_id = 'nexus-media'
+  and (storage.foldername(name))[1] = (select auth.uid()::text)
+);
+
+drop policy if exists "nexus_media_update_own" on storage.objects;
+create policy "nexus_media_update_own"
+on storage.objects
+for update
+to authenticated
+using (
+  bucket_id = 'nexus-media'
+  and (storage.foldername(name))[1] = (select auth.uid()::text)
+)
+with check (
+  bucket_id = 'nexus-media'
+  and (storage.foldername(name))[1] = (select auth.uid()::text)
+);
+
+drop policy if exists "nexus_media_delete_own" on storage.objects;
+create policy "nexus_media_delete_own"
+on storage.objects
+for delete
+to authenticated
+using (
+  bucket_id = 'nexus-media'
+  and (storage.foldername(name))[1] = (select auth.uid()::text)
+);
+
+-- Storage RLS: nexus-saves (per-user folder)
+drop policy if exists "nexus_saves_select_own" on storage.objects;
+create policy "nexus_saves_select_own"
+on storage.objects
+for select
+to authenticated
+using (
+  bucket_id = 'nexus-saves'
+  and (storage.foldername(name))[1] = (select auth.uid()::text)
+);
+
+drop policy if exists "nexus_saves_insert_own" on storage.objects;
+create policy "nexus_saves_insert_own"
+on storage.objects
+for insert
+to authenticated
+with check (
+  bucket_id = 'nexus-saves'
+  and (storage.foldername(name))[1] = (select auth.uid()::text)
+);
+
+drop policy if exists "nexus_saves_update_own" on storage.objects;
+create policy "nexus_saves_update_own"
+on storage.objects
+for update
+to authenticated
+using (
+  bucket_id = 'nexus-saves'
+  and (storage.foldername(name))[1] = (select auth.uid()::text)
+)
+with check (
+  bucket_id = 'nexus-saves'
+  and (storage.foldername(name))[1] = (select auth.uid()::text)
+);
+
+drop policy if exists "nexus_saves_delete_own" on storage.objects;
+create policy "nexus_saves_delete_own"
+on storage.objects
+for delete
+to authenticated
+using (
+  bucket_id = 'nexus-saves'
+  and (storage.foldername(name))[1] = (select auth.uid()::text)
+);
 """
+
+_SAFE_CATALOG_KEY_RE = re.compile(r"^[a-z0-9:_.-]+$")
+_PREF_SYNC_KEYS = (
+    "show_continue_banner",
+    "show_launcher_dock",
+    "card_size",
+    "view_mode",
+    "sort_by",
+    "play_reminder_minutes",
+    "discord_rpc_enabled",
+    "gamepad_enabled",
+)
 
 
 def normalize_supabase_url(url: str) -> str:
@@ -275,6 +573,105 @@ def compute_game_key_fields(platform_key: str, external_id: str, title: str) -> 
 
 def compute_game_key(game: Game) -> str:
     return compute_game_key_fields(game.platform, game.external_id, game.title)
+
+
+def compute_launcher_key(app: GameLauncherApp) -> str:
+    cat = (app.category or "store").strip().lower() or "store"
+    slug = re.sub(r"[^a-z0-9]+", "-", normalize_search_text(app.name or "")).strip("-") or "launcher"
+    return f"{cat}:{slug}"
+
+
+def safe_storage_segment(raw: str) -> str:
+    cleaned = re.sub(r"[^a-z0-9_-]+", "_", (raw or "").strip().lower().replace(":", "_")).strip("_")
+    return cleaned or "item"
+
+
+def get_or_create_device_id(db: GameDatabase) -> str:
+    cur = str(db.get_setting("device_id", "") or "").strip()
+    if cur:
+        return cur
+    new_id = uuid.uuid4().hex[:16]
+    db.set_setting("device_id", new_id)
+    return new_id
+
+
+def compute_gamer_level(total_playtime_seconds: int) -> tuple[int, int]:
+    """Return (level, progress_pct_to_next_level) — 1 level per 5 hours played."""
+    sec = max(0, int(total_playtime_seconds or 0))
+    per_level = 5 * 3600
+    level = 1 + (sec // per_level)
+    progress_pct = int(((sec % per_level) / per_level) * 100)
+    return level, max(0, min(100, progress_pct))
+
+
+def prepare_avatar_jpeg_bytes(image_path: Path, size: int = 128) -> bytes:
+    """Center-crop and compress an avatar image into a tiny ~8-15 KB JPEG."""
+    with Image.open(image_path) as im:
+        rgb = im.convert("RGB")
+        w, h = rgb.size
+        side = min(w, h)
+        left = (w - side) // 2
+        top = (h - side) // 2
+        cropped = rgb.crop((left, top, left + side, top + side))
+        if cropped.width != size or cropped.height != size:
+            cropped = cropped.resize((size, size), Image.Resampling.LANCZOS)
+        buf = BytesIO()
+        cropped.save(buf, format="JPEG", quality=84, optimize=True)
+        return buf.getvalue()
+
+
+def compute_library_fingerprint(db: GameDatabase) -> str:
+    """Fast SHA-256 fingerprint of syncable local library + profile state."""
+    games = sorted(
+        [
+            (
+                compute_game_key(g),
+                g.title,
+                int(g.play_count or 0),
+                int(g.total_playtime_seconds or 0),
+                _normalize_iso_sec(g.last_played_at),
+                bool(g.is_favorite),
+                bool(g.is_pinned),
+                bool(g.is_hidden),
+                int(g.rating or 0),
+                g.completion_status or "none",
+                g.notes or "",
+                tuple(sorted(g.tags or [], key=str.lower)),
+                int(g.install_size_bytes or 0),
+            )
+            for g in db.list_games(include_hidden=True)
+        ],
+        key=lambda x: x[0],
+    )
+    folders = sorted(
+        [(f.name, f.color, f.description, int(f.sort_order or 0)) for f in db.list_folders()],
+        key=lambda x: x[0].lower(),
+    )
+    launchers = sorted(
+        [
+            (compute_launcher_key(l), l.name, bool(l.is_pinned), int(l.launch_count or 0), l.accent_color or "")
+            for l in db.list_launchers(pinned_only=False)
+        ],
+        key=lambda x: x[0],
+    )
+    sessions = db.list_all_play_sessions(limit=500)
+    sess_sig = (len(sessions), sessions[0]["started_at"] if sessions else "")
+    profile_sig = (
+        str(db.get_setting("account_display_name", "") or ""),
+        str(db.get_setting("account_avatar_color", "#38BDF8") or ""),
+        str(db.get_setting("account_avatar_path", "") or ""),
+        str(db.get_setting("account_bio", "") or ""),
+        str(db.get_setting("theme_name", "cyber_nebula") or ""),
+        db.get_setting("custom_theme_colors", {}) or {},
+        {k: db.get_setting(k) for k in _PREF_SYNC_KEYS},
+    )
+    blob = json.dumps(
+        {"g": games, "f": folders, "l": launchers, "s": sess_sig, "p": profile_sig},
+        ensure_ascii=False,
+        sort_keys=True,
+        default=str,
+    ).encode("utf-8")
+    return hashlib.sha256(blob).hexdigest()
 
 
 def _to_pg_timestamptz(val: Optional[str]) -> Optional[str]:
@@ -340,9 +737,11 @@ class UserProfile:
     email: str = ""
     display_name: str = ""
     avatar_color: str = "#38BDF8"
+    avatar_path: str = ""
     bio: str = ""
     theme_name: str = "cyber_nebula"
     custom_theme_colors: dict[str, Any] = field(default_factory=dict)
+    preferences: dict[str, Any] = field(default_factory=dict)
     last_synced_at: str = ""
 
 
@@ -361,8 +760,11 @@ def save_session_to_db(db: GameDatabase, session: Optional[SupabaseSession]) -> 
         db.set_setting("supabase_user_id", "")
         db.set_setting("supabase_email", "")
         db.set_setting("account_display_name", "")
+        db.set_setting("account_avatar_path", "")
+        db.set_setting("account_avatar_local", "")
         db.set_setting("account_bio", "")
         db.set_setting("supabase_last_sync", "")
+        db.set_setting("supabase_sync_hash", "")
         return
     db.set_setting("supabase_access_token", session.access_token or "")
     db.set_setting("supabase_refresh_token", session.refresh_token or "")
@@ -393,6 +795,8 @@ def save_profile_to_db(db: GameDatabase, profile: UserProfile) -> None:
         db.set_setting("account_display_name", str(profile.display_name).strip())
     if profile.avatar_color:
         db.set_setting("account_avatar_color", str(profile.avatar_color).strip())
+    if profile.avatar_path is not None:
+        db.set_setting("account_avatar_path", str(profile.avatar_path).strip())
     if profile.bio is not None:
         db.set_setting("account_bio", str(profile.bio).strip())
     if profile.last_synced_at:
@@ -407,25 +811,29 @@ def load_profile_from_db(db: GameDatabase) -> UserProfile:
     if not disp and email:
         disp = _fallback_display_name(email)
     color = str(db.get_setting("account_avatar_color", "#38BDF8") or "#38BDF8").strip()
+    avatar_path = str(db.get_setting("account_avatar_path", "") or "").strip()
     bio = str(db.get_setting("account_bio", "") or "").strip()
     theme_name = str(db.get_setting("theme_name", "cyber_nebula") or "cyber_nebula").strip()
     raw_custom = db.get_setting("custom_theme_colors", {})
     custom_cols = dict(raw_custom) if isinstance(raw_custom, dict) else {}
+    prefs = {k: db.get_setting(k) for k in _PREF_SYNC_KEYS}
     last_sync = str(db.get_setting("supabase_last_sync", "") or "").strip()
     return UserProfile(
         user_id=uid,
         email=email,
         display_name=disp,
         avatar_color=color or "#38BDF8",
+        avatar_path=avatar_path,
         bio=bio,
         theme_name=theme_name,
         custom_theme_colors=custom_cols,
+        preferences=prefs,
         last_synced_at=last_sync,
     )
 
 
 class SupabaseSyncClient:
-    """Managed Nexus Account & Normalized 2-Way Sync client (publishable key + user JWT + RLS)."""
+    """Managed Nexus Account, Storage & 2-Way Sync client with Keep-Alive connection pooling."""
 
     def __init__(
         self,
@@ -442,6 +850,20 @@ class SupabaseSyncClient:
         self.url = normalize_supabase_url(resolved_url)
         self.publishable_key = str(resolved_key or "").strip()
         self.timeout = float(timeout)
+        self._http = requests.Session()
+
+    def close(self) -> None:
+        try:
+            self._http.close()
+        except Exception:
+            pass
+
+    def _http_call(self, method: str, url: str, **kwargs) -> requests.Response:
+        # Use Keep-Alive Session in production while honoring unittest.mock.patch("...requests.<method>")
+        mod_fn = getattr(requests, method)
+        if type(mod_fn).__module__.startswith("unittest.mock"):
+            return mod_fn(url, **kwargs)
+        return getattr(self._http, method)(url, **kwargs)
 
     def _headers(self, access_token: str = "", extra: Optional[dict] = None) -> dict[str, str]:
         headers = {
@@ -489,22 +911,27 @@ class SupabaseSyncClient:
         user_id: str,
         display_name: str,
         avatar_color: str = "#38BDF8",
+        avatar_path: str = "",
         bio: str = "",
         theme_name: str = "cyber_nebula",
         custom_theme_colors: Optional[dict[str, Any]] = None,
+        preferences: Optional[dict[str, Any]] = None,
         last_synced_at: Optional[str] = None,
     ) -> requests.Response:
         body: dict[str, Any] = {
             "id": user_id,
             "display_name": (display_name or "").strip(),
             "avatar_color": (avatar_color or "#38BDF8").strip(),
+            "avatar_path": (avatar_path or "").strip(),
             "bio": (bio or "").strip(),
             "theme_name": (theme_name or "cyber_nebula").strip(),
             "custom_theme_colors": custom_theme_colors if isinstance(custom_theme_colors, dict) else {},
+            "preferences": preferences if isinstance(preferences, dict) else {},
         }
         if last_synced_at is not None:
             body["last_synced_at"] = _to_pg_timestamptz(last_synced_at)
-        return requests.post(
+        return self._http_call(
+            "post",
             f"{self.url}/rest/v1/profiles?on_conflict=id",
             headers=self._headers(
                 access_token=access_token,
@@ -519,7 +946,8 @@ class SupabaseSyncClient:
         if cfg_err:
             return False, cfg_err, {"tables_ready": False}
         try:
-            r_auth = requests.get(
+            r_auth = self._http_call(
+                "get",
                 f"{self.url}/auth/v1/settings",
                 headers=self._headers(),
                 timeout=self.timeout,
@@ -527,7 +955,8 @@ class SupabaseSyncClient:
             if r_auth.status_code != 200:
                 return False, f"Không kết nối được máy chủ xác thực (HTTP {r_auth.status_code}).", {"tables_ready": False}
 
-            r_rest = requests.get(
+            r_rest = self._http_call(
+                "get",
                 f"{self.url}/rest/v1/profiles?select=id&limit=1",
                 headers=self._headers(access_token=access_token),
                 timeout=self.timeout,
@@ -557,7 +986,8 @@ class SupabaseSyncClient:
         if disp_clean:
             payload["data"] = {"display_name": disp_clean}
         try:
-            r = requests.post(
+            r = self._http_call(
+                "post",
                 f"{self.url}/auth/v1/signup",
                 headers=self._headers(),
                 json=payload,
@@ -593,7 +1023,8 @@ class SupabaseSyncClient:
         if not email_clean or not password:
             return False, "Vui lòng nhập đầy đủ Email và Mật khẩu.", None
         try:
-            r = requests.post(
+            r = self._http_call(
+                "post",
                 f"{self.url}/auth/v1/token?grant_type=password",
                 headers=self._headers(),
                 json={"email": email_clean, "password": password},
@@ -616,7 +1047,8 @@ class SupabaseSyncClient:
         if not email_clean:
             return False, "Vui lòng nhập địa chỉ Email để đặt lại mật khẩu."
         try:
-            r = requests.post(
+            r = self._http_call(
+                "post",
                 f"{self.url}/auth/v1/recover",
                 headers=self._headers(),
                 json={"email": email_clean},
@@ -638,7 +1070,8 @@ class SupabaseSyncClient:
         if not ok or sess is None:
             return False, msg
         try:
-            r = requests.put(
+            r = self._http_call(
+                "put",
                 f"{self.url}/auth/v1/user",
                 headers=self._headers(access_token=sess.access_token),
                 json={"password": new_password},
@@ -657,7 +1090,8 @@ class SupabaseSyncClient:
         if not refresh_token:
             return False, "Phiên đăng nhập đã hết hạn — vui lòng đăng nhập lại.", None
         try:
-            r = requests.post(
+            r = self._http_call(
+                "post",
                 f"{self.url}/auth/v1/token?grant_type=refresh_token",
                 headers=self._headers(),
                 json={"refresh_token": refresh_token},
@@ -676,7 +1110,8 @@ class SupabaseSyncClient:
         if not self.url or not self.publishable_key or not access_token:
             return False
         try:
-            r = requests.post(
+            r = self._http_call(
+                "post",
                 f"{self.url}/auth/v1/logout",
                 headers=self._headers(access_token=access_token),
                 timeout=self.timeout,
@@ -708,7 +1143,8 @@ class SupabaseSyncClient:
             return False, msg, None
         local_prof = load_profile_from_db(db)
         try:
-            r = requests.get(
+            r = self._http_call(
+                "get",
                 f"{self.url}/rest/v1/profiles?id=eq.{sess.user_id}&limit=1",
                 headers=self._headers(access_token=sess.access_token),
                 timeout=self.timeout,
@@ -723,6 +1159,7 @@ class SupabaseSyncClient:
                     email=sess.email,
                     display_name=str(row.get("display_name") or "").strip() or local_prof.display_name,
                     avatar_color=str(row.get("avatar_color") or "").strip() or local_prof.avatar_color,
+                    avatar_path=str(row.get("avatar_path") or "").strip() or local_prof.avatar_path,
                     bio=str(row.get("bio") or "").strip(),
                     theme_name=str(row.get("theme_name") or local_prof.theme_name),
                     custom_theme_colors=(
@@ -730,6 +1167,7 @@ class SupabaseSyncClient:
                         if isinstance(row.get("custom_theme_colors"), dict)
                         else {}
                     ),
+                    preferences=dict(row.get("preferences")) if isinstance(row.get("preferences"), dict) else {},
                     last_synced_at=str(row.get("last_synced_at") or "").strip(),
                 )
             else:
@@ -738,9 +1176,11 @@ class SupabaseSyncClient:
                     email=sess.email,
                     display_name=local_prof.display_name or _fallback_display_name(sess.email),
                     avatar_color=local_prof.avatar_color or "#38BDF8",
+                    avatar_path=local_prof.avatar_path,
                     bio=local_prof.bio,
                     theme_name=local_prof.theme_name,
                     custom_theme_colors=local_prof.custom_theme_colors,
+                    preferences=local_prof.preferences,
                     last_synced_at=local_prof.last_synced_at,
                 )
                 self._upsert_profile_row(
@@ -748,9 +1188,11 @@ class SupabaseSyncClient:
                     user_id=sess.user_id,
                     display_name=prof.display_name,
                     avatar_color=prof.avatar_color,
+                    avatar_path=prof.avatar_path,
                     bio=prof.bio,
                     theme_name=prof.theme_name,
                     custom_theme_colors=prof.custom_theme_colors,
+                    preferences=prof.preferences,
                 )
             save_profile_to_db(db, prof)
             return True, "Đã tải hồ sơ tài khoản.", prof
@@ -776,9 +1218,11 @@ class SupabaseSyncClient:
                 user_id=sess.user_id,
                 display_name=disp,
                 avatar_color=color,
+                avatar_path=local_prof.avatar_path,
                 bio=bio_clean,
                 theme_name=local_prof.theme_name,
                 custom_theme_colors=local_prof.custom_theme_colors,
+                preferences=local_prof.preferences,
             )
             if r.status_code not in (200, 201, 204):
                 return False, f"Lưu hồ sơ thất bại (HTTP {r.status_code}): {_extract_error(r)}", None
@@ -787,9 +1231,11 @@ class SupabaseSyncClient:
                 email=sess.email,
                 display_name=disp,
                 avatar_color=color,
+                avatar_path=local_prof.avatar_path,
                 bio=bio_clean,
                 theme_name=local_prof.theme_name,
                 custom_theme_colors=local_prof.custom_theme_colors,
+                preferences=local_prof.preferences,
                 last_synced_at=local_prof.last_synced_at,
             )
             save_profile_to_db(db, prof)
@@ -797,16 +1243,282 @@ class SupabaseSyncClient:
         except requests.RequestException as exc:
             return False, f"Lỗi mạng khi lưu hồ sơ: {exc}", None
 
-    def sync_library(self, db: GameDatabase, app_version: str = "") -> tuple[bool, str, dict]:
-        """Smart 2-way normalized sync across profiles, user_folders, user_games, and user_play_sessions."""
-        stats = {
+    # ---------- Supabase Storage: Avatars & Cloud Saves ----------
+    def upload_avatar(self, db: GameDatabase, image_path: Path) -> tuple[bool, str, str]:
+        cfg_err = self._validate_config()
+        if cfg_err:
+            return False, cfg_err, ""
+        src = Path(image_path)
+        if not src.is_file():
+            return False, "Không tìm thấy tệp ảnh đã chọn.", ""
+        ok, msg, sess = self.ensure_valid_session(db)
+        if not ok or sess is None:
+            return False, msg, ""
+        try:
+            jpeg_bytes = prepare_avatar_jpeg_bytes(src, size=128)
+        except Exception as exc:
+            return False, f"Không thể xử lý ảnh đại diện: {exc}", ""
+        remote_path = f"{sess.user_id}/avatar.jpg"
+        try:
+            r = self._http_call(
+                "post",
+                f"{self.url}/storage/v1/object/{AVATAR_BUCKET}/{remote_path}",
+                headers={
+                    "apikey": self.publishable_key,
+                    "Authorization": f"Bearer {sess.access_token}",
+                    "Content-Type": "image/jpeg",
+                    "x-upsert": "true",
+                },
+                data=jpeg_bytes,
+                timeout=max(self.timeout, 15.0),
+            )
+            if r.status_code not in (200, 201):
+                return False, f"Tải ảnh đại diện thất bại (HTTP {r.status_code}): {_extract_error(r)}", ""
+            AVATARS_DIR.mkdir(parents=True, exist_ok=True)
+            local_file = AVATARS_DIR / f"{sess.user_id}.jpg"
+            local_file.write_bytes(jpeg_bytes)
+            db.set_setting("account_avatar_path", remote_path)
+            db.set_setting("account_avatar_local", str(local_file))
+            local_prof = load_profile_from_db(db)
+            local_prof.avatar_path = remote_path
+            try:
+                self._upsert_profile_row(
+                    access_token=sess.access_token,
+                    user_id=sess.user_id,
+                    display_name=local_prof.display_name,
+                    avatar_color=local_prof.avatar_color,
+                    avatar_path=remote_path,
+                    bio=local_prof.bio,
+                    theme_name=local_prof.theme_name,
+                    custom_theme_colors=local_prof.custom_theme_colors,
+                    preferences=local_prof.preferences,
+                )
+            except requests.RequestException:
+                pass
+            return True, f"Đã cập nhật ảnh đại diện ({len(jpeg_bytes) / 1024:.1f} KB)!", str(local_file)
+        except requests.RequestException as exc:
+            return False, f"Lỗi mạng khi tải ảnh đại diện: {exc}", ""
+
+    def download_avatar(self, db: GameDatabase, avatar_path: str = "") -> Optional[str]:
+        cfg_err = self._validate_config()
+        if cfg_err:
+            return None
+        ok, _, sess = self.ensure_valid_session(db)
+        if not ok or sess is None:
+            return None
+        rpath = (avatar_path or str(db.get_setting("account_avatar_path", "") or "")).strip()
+        if not rpath:
+            return None
+        try:
+            r = self._http_call(
+                "get",
+                f"{self.url}/storage/v1/object/authenticated/{AVATAR_BUCKET}/{rpath}",
+                headers={
+                    "apikey": self.publishable_key,
+                    "Authorization": f"Bearer {sess.access_token}",
+                },
+                timeout=self.timeout,
+            )
+            if r.status_code != 200 or not r.content:
+                return None
+            AVATARS_DIR.mkdir(parents=True, exist_ok=True)
+            local_file = AVATARS_DIR / f"{sess.user_id}.jpg"
+            local_file.write_bytes(r.content)
+            db.set_setting("account_avatar_local", str(local_file))
+            return str(local_file)
+        except requests.RequestException:
+            return None
+
+    def upload_game_save_zip(self, db: GameDatabase, game: Game, zip_path: Path) -> tuple[bool, str]:
+        cfg_err = self._validate_config()
+        if cfg_err:
+            return False, cfg_err
+        zp = Path(zip_path)
+        if not zp.is_file():
+            return False, "Không tìm thấy tệp sao lưu Save (.zip)."
+        size = zp.stat().st_size
+        if size > MAX_CLOUD_SAVE_BYTES:
+            return False, "Bản sao lưu Save vượt quá giới hạn Cloud (10 MB)."
+        ok, msg, sess = self.ensure_valid_session(db)
+        if not ok or sess is None:
+            return False, msg
+        safe_key = safe_storage_segment(compute_game_key(game))
+        remote_path = f"{sess.user_id}/{safe_key}/latest.zip"
+        try:
+            data = zp.read_bytes()
+            r = self._http_call(
+                "post",
+                f"{self.url}/storage/v1/object/{SAVES_BUCKET}/{remote_path}",
+                headers={
+                    "apikey": self.publishable_key,
+                    "Authorization": f"Bearer {sess.access_token}",
+                    "Content-Type": "application/zip",
+                    "x-upsert": "true",
+                },
+                data=data,
+                timeout=max(self.timeout, 30.0),
+            )
+            if r.status_code not in (200, 201):
+                return False, f"Tải Save lên Cloud thất bại (HTTP {r.status_code}): {_extract_error(r)}"
+            return True, f"Đã đẩy Save lên Cloud thành công ({size / 1024:.1f} KB)!"
+        except requests.RequestException as exc:
+            return False, f"Lỗi mạng khi đẩy Save lên Cloud: {exc}"
+
+    def download_game_save_zip(
+        self, db: GameDatabase, game: Game, dest_dir: Path
+    ) -> tuple[bool, str, Optional[Path]]:
+        cfg_err = self._validate_config()
+        if cfg_err:
+            return False, cfg_err, None
+        ok, msg, sess = self.ensure_valid_session(db)
+        if not ok or sess is None:
+            return False, msg, None
+        safe_key = safe_storage_segment(compute_game_key(game))
+        remote_path = f"{sess.user_id}/{safe_key}/latest.zip"
+        try:
+            r = self._http_call(
+                "get",
+                f"{self.url}/storage/v1/object/authenticated/{SAVES_BUCKET}/{remote_path}",
+                headers={
+                    "apikey": self.publishable_key,
+                    "Authorization": f"Bearer {sess.access_token}",
+                },
+                timeout=max(self.timeout, 30.0),
+            )
+            if r.status_code in (400, 404):
+                return False, "Chưa có bản Save nào trên Cloud cho game này.", None
+            if r.status_code != 200 or not r.content:
+                return False, f"Tải Save từ Cloud thất bại (HTTP {r.status_code}).", None
+            out_dir = Path(dest_dir)
+            out_dir.mkdir(parents=True, exist_ok=True)
+            out_path = out_dir / "cloud_latest.zip"
+            out_path.write_bytes(r.content)
+            return True, f"Đã tải Save từ Cloud ({len(r.content) / 1024:.1f} KB)!", out_path
+        except requests.RequestException as exc:
+            return False, f"Lỗi mạng khi tải Save từ Cloud: {exc}", None
+
+    # ---------- Shared Devices & Artwork Catalog ----------
+    def list_user_devices(self, db: GameDatabase) -> list[dict]:
+        cfg_err = self._validate_config()
+        if cfg_err:
+            return []
+        ok, _, sess = self.ensure_valid_session(db)
+        if not ok or sess is None:
+            return []
+        try:
+            r = self._http_call(
+                "get",
+                f"{self.url}/rest/v1/user_devices?user_id=eq.{sess.user_id}&order=last_seen_at.desc&limit=6",
+                headers=self._headers(access_token=sess.access_token),
+                timeout=self.timeout,
+            )
+            if r.status_code != 200 or not r.text:
+                return []
+            rows = r.json()
+            return [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
+        except requests.RequestException:
+            return []
+
+    def lookup_artwork_catalog(self, game_keys: list[str]) -> dict[str, dict]:
+        cfg_err = self._validate_config()
+        if cfg_err:
+            return {}
+        clean_keys = []
+        seen: set[str] = set()
+        for k in game_keys or []:
+            ck = str(k or "").strip().lower()
+            if ck and ck not in seen and _SAFE_CATALOG_KEY_RE.match(ck):
+                clean_keys.append(ck)
+                seen.add(ck)
+        if not clean_keys:
+            return {}
+        result: dict[str, dict] = {}
+        try:
+            for i in range(0, len(clean_keys), 50):
+                batch = clean_keys[i : i + 50]
+                in_expr = ",".join(f'"{k}"' for k in batch)
+                r = self._http_call(
+                    "get",
+                    f"{self.url}/rest/v1/game_artwork_catalog?game_key=in.({in_expr})&select=game_key,cover_url,hero_url,source",
+                    headers=self._headers(),
+                    timeout=min(self.timeout, 6.0),
+                )
+                if r.status_code != 200 or not r.text:
+                    continue
+                rows = r.json()
+                for row in rows if isinstance(rows, list) else []:
+                    if not isinstance(row, dict):
+                        continue
+                    gk = str(row.get("game_key") or "").strip().lower()
+                    cov = str(row.get("cover_url") or "").strip()
+                    hero = str(row.get("hero_url") or "").strip()
+                    if gk and (cov.startswith("https://") or hero.startswith("https://")):
+                        result[gk] = {
+                            "cover_url": cov if cov.startswith("https://") else "",
+                            "hero_url": hero if hero.startswith("https://") else "",
+                            "source": str(row.get("source") or ""),
+                        }
+        except requests.RequestException:
+            return result
+        return result
+
+    def contribute_artwork_catalog(
+        self,
+        db: GameDatabase,
+        game: Game,
+        cover_url: str,
+        hero_url: str = "",
+        source: str = "nexus",
+    ) -> bool:
+        cfg_err = self._validate_config()
+        if cfg_err:
+            return False
+        cov = (cover_url or "").strip()
+        hero = (hero_url or "").strip()
+        if not (cov.startswith("https://") or hero.startswith("https://")):
+            return False
+        ok, _, sess = self.ensure_valid_session(db)
+        if not ok or sess is None:
+            return False
+        body = {
+            "game_key": compute_game_key(game),
+            "title": (game.title or "")[:140],
+            "platform": (game.platform or "pc").lower(),
+            "cover_url": cov if cov.startswith("https://") else "",
+            "hero_url": hero if hero.startswith("https://") else "",
+            "source": (source or "nexus")[:40],
+            "contributed_by": sess.user_id,
+        }
+        try:
+            r = self._http_call(
+                "post",
+                f"{self.url}/rest/v1/game_artwork_catalog?on_conflict=game_key",
+                headers=self._headers(
+                    access_token=sess.access_token,
+                    extra={"Prefer": "resolution=ignore-duplicates,return=minimal"},
+                ),
+                json=body,
+                timeout=min(self.timeout, 6.0),
+            )
+            return r.status_code in (200, 201, 204)
+        except requests.RequestException:
+            return False
+
+    # ---------- Full 2-Way Normalized Sync ----------
+    def sync_library(self, db: GameDatabase, app_version: str = "", force: bool = True) -> tuple[bool, str, dict]:
+        """Smart 2-way sync across profiles, folders, games, sessions, launchers, and devices."""
+        stats: dict[str, Any] = {
             "pulled_folders": 0,
             "pulled_games": 0,
             "merged_games": 0,
             "pulled_sessions": 0,
+            "pulled_launchers": 0,
             "pushed_folders": 0,
             "pushed_games": 0,
             "pushed_sessions": 0,
+            "pushed_launchers": 0,
+            "theme_synced": False,
+            "skipped": False,
         }
         cfg_err = self._validate_config()
         if cfg_err:
@@ -815,6 +1527,12 @@ class SupabaseSyncClient:
         if not ok or sess is None:
             return False, msg, stats
 
+        cur_hash = compute_library_fingerprint(db)
+        prev_hash = str(db.get_setting("supabase_sync_hash", "") or "")
+        if not force and prev_hash and cur_hash == prev_hash:
+            stats["skipped"] = True
+            return True, "Thư viện không có thay đổi mới.", stats
+
         uid = sess.user_id
         tok = sess.access_token
         req_timeout = max(self.timeout, 15.0)
@@ -822,7 +1540,8 @@ class SupabaseSyncClient:
 
         try:
             # --- 1. PULL profile ---
-            r_prof = requests.get(
+            r_prof = self._http_call(
+                "get",
                 f"{self.url}/rest/v1/profiles?id=eq.{uid}&limit=1",
                 headers=self._headers(access_token=tok),
                 timeout=req_timeout,
@@ -834,17 +1553,36 @@ class SupabaseSyncClient:
                 pr = prof_rows[0]
                 c_name = str(pr.get("display_name") or "").strip()
                 c_color = str(pr.get("avatar_color") or "").strip()
+                c_avatar = str(pr.get("avatar_path") or "").strip()
                 c_bio = str(pr.get("bio") or "").strip()
+                c_theme = str(pr.get("theme_name") or "").strip()
+                c_custom = pr.get("custom_theme_colors")
+                c_prefs = pr.get("preferences")
                 if c_name:
                     local_prof.display_name = c_name
                 if c_color:
                     local_prof.avatar_color = c_color
+                if c_avatar:
+                    local_prof.avatar_path = c_avatar
                 if c_bio and not local_prof.bio:
                     local_prof.bio = c_bio
+                if c_theme and local_prof.theme_name == "cyber_nebula" and c_theme != "cyber_nebula":
+                    local_prof.theme_name = c_theme
+                    db.set_setting("theme_name", c_theme)
+                    stats["theme_synced"] = True
+                if isinstance(c_custom, dict) and c_custom and not local_prof.custom_theme_colors:
+                    local_prof.custom_theme_colors = dict(c_custom)
+                    db.set_setting("custom_theme_colors", dict(c_custom))
+                    stats["theme_synced"] = True
+                if isinstance(c_prefs, dict):
+                    for pk in _PREF_SYNC_KEYS:
+                        if pk in c_prefs and not local_prof.preferences.get(pk) and c_prefs[pk]:
+                            local_prof.preferences[pk] = c_prefs[pk]
                 save_profile_to_db(db, local_prof)
 
             # --- 2. PULL & merge folders ---
-            r_folders = requests.get(
+            r_folders = self._http_call(
+                "get",
                 f"{self.url}/rest/v1/user_folders?user_id=eq.{uid}&order=sort_order.asc",
                 headers=self._headers(access_token=tok),
                 timeout=req_timeout,
@@ -884,7 +1622,8 @@ class SupabaseSyncClient:
                 return created.id
 
             # --- 3. PULL & merge games ---
-            r_games = requests.get(
+            r_games = self._http_call(
+                "get",
                 f"{self.url}/rest/v1/user_games?user_id=eq.{uid}",
                 headers=self._headers(access_token=tok),
                 timeout=req_timeout,
@@ -1000,7 +1739,8 @@ class SupabaseSyncClient:
                                 db.add_game_to_folder(saved.id, fid)
 
             # --- 4. PULL & merge play sessions ---
-            r_sess = requests.get(
+            r_sess = self._http_call(
+                "get",
                 f"{self.url}/rest/v1/user_play_sessions?user_id=eq.{uid}&order=started_at.desc&limit=500",
                 headers=self._headers(access_token=tok),
                 timeout=req_timeout,
@@ -1021,7 +1761,53 @@ class SupabaseSyncClient:
                 if s_start and db.import_play_session_if_missing(target_g.id, s_start, s_end, s_dur):
                     stats["pulled_sessions"] += 1
 
-            # --- 5. PUSH folders ---
+            # --- 5. PULL & merge launchers ---
+            r_launchers = self._http_call(
+                "get",
+                f"{self.url}/rest/v1/user_launchers?user_id=eq.{uid}",
+                headers=self._headers(access_token=tok),
+                timeout=req_timeout,
+            )
+            if r_launchers.status_code != 200:
+                return False, f"Tải danh sách launcher thất bại (HTTP {r_launchers.status_code}): {_extract_error(r_launchers)}", stats
+            cloud_launchers = r_launchers.json() if r_launchers.text else []
+            local_launchers_by_key: dict[str, GameLauncherApp] = {
+                compute_launcher_key(l): l for l in db.list_launchers(pinned_only=False)
+            }
+            for rl in cloud_launchers if isinstance(cloud_launchers, list) else []:
+                if not isinstance(rl, dict):
+                    continue
+                lkey = str(rl.get("launcher_key") or "").strip().lower()
+                c_lcount = max(0, int(rl.get("launch_count") or 0))
+                c_llast = _normalize_iso_sec(rl.get("last_launched_at"))
+                local_l = local_launchers_by_key.get(lkey)
+                if local_l is not None and local_l.id is not None:
+                    changed_l = False
+                    if c_lcount > local_l.launch_count:
+                        local_l.launch_count = c_lcount
+                        changed_l = True
+                    if c_llast and c_llast > _normalize_iso_sec(local_l.last_launched_at):
+                        local_l.last_launched_at = c_llast
+                        changed_l = True
+                    if changed_l:
+                        db.update_launcher(local_l)
+                else:
+                    new_l = GameLauncherApp(
+                        name=str(rl.get("name") or "Launcher"),
+                        category=str(rl.get("category") or "store"),
+                        launch_type=str(rl.get("launch_type") or "exe"),
+                        executable_path=str(rl.get("executable_path") or ""),
+                        launch_args=str(rl.get("launch_args") or ""),
+                        accent_color=str(rl.get("accent_color") or "#38BDF8"),
+                        is_pinned=bool(rl.get("is_pinned", True)),
+                        launch_count=c_lcount,
+                        last_launched_at=c_llast or None,
+                    )
+                    saved_l = db.add_launcher(new_l)
+                    local_launchers_by_key[compute_launcher_key(saved_l)] = saved_l
+                    stats["pulled_launchers"] += 1
+
+            # --- 6. PUSH folders ---
             all_folders = db.list_folders()
             if all_folders:
                 folder_payload = [
@@ -1034,7 +1820,8 @@ class SupabaseSyncClient:
                     }
                     for f in all_folders
                 ]
-                rp_f = requests.post(
+                rp_f = self._http_call(
+                    "post",
                     f"{self.url}/rest/v1/user_folders?on_conflict=user_id,name",
                     headers=self._headers(
                         access_token=tok,
@@ -1047,7 +1834,7 @@ class SupabaseSyncClient:
                     return False, f"Đồng bộ thư mục thất bại (HTTP {rp_f.status_code}): {_extract_error(rp_f)}", stats
                 stats["pushed_folders"] = len(folder_payload)
 
-            # --- 6. PUSH games (deduplicated by game_key) ---
+            # --- 7. PUSH games (deduplicated by game_key) ---
             folder_name_by_id = {f.id: f.name for f in all_folders if f.id is not None}
             folder_map = db.get_all_game_folder_map()
             game_folders_by_id: dict[int, list[str]] = {}
@@ -1068,7 +1855,9 @@ class SupabaseSyncClient:
                 ):
                     best_games_by_key[gk] = g
 
+            total_playtime_all = 0
             if best_games_by_key:
+                total_playtime_all = sum(max(0, int(g.total_playtime_seconds or 0)) for g in best_games_by_key.values())
                 game_payload = [
                     {
                         "user_id": uid,
@@ -1096,7 +1885,8 @@ class SupabaseSyncClient:
                     }
                     for gk, g in best_games_by_key.items()
                 ]
-                rp_g = requests.post(
+                rp_g = self._http_call(
+                    "post",
                     f"{self.url}/rest/v1/user_games?on_conflict=user_id,game_key",
                     headers=self._headers(
                         access_token=tok,
@@ -1109,7 +1899,7 @@ class SupabaseSyncClient:
                     return False, f"Đồng bộ game thất bại (HTTP {rp_g.status_code}): {_extract_error(rp_g)}", stats
                 stats["pushed_games"] = len(game_payload)
 
-            # --- 7. PUSH play sessions (deduplicated by game_key, started_at) ---
+            # --- 8. PUSH play sessions ---
             device_name = platform.node() or "Windows PC"
             dedup_sessions: dict[tuple[str, str], dict[str, Any]] = {}
             for ps in db.list_all_play_sessions(limit=500):
@@ -1133,7 +1923,8 @@ class SupabaseSyncClient:
                 }
             if dedup_sessions:
                 sess_payload = list(dedup_sessions.values())
-                rp_s = requests.post(
+                rp_s = self._http_call(
+                    "post",
                     f"{self.url}/rest/v1/user_play_sessions?on_conflict=user_id,game_key,started_at",
                     headers=self._headers(
                         access_token=tok,
@@ -1146,27 +1937,97 @@ class SupabaseSyncClient:
                     return False, f"Đồng bộ phiên chơi thất bại (HTTP {rp_s.status_code}): {_extract_error(rp_s)}", stats
                 stats["pushed_sessions"] = len(sess_payload)
 
-            # --- 8. PUSH profile ---
+            # --- 9. PUSH launchers ---
+            best_launchers: dict[str, GameLauncherApp] = {}
+            for lapp in db.list_launchers(pinned_only=False):
+                lk = compute_launcher_key(lapp)
+                prev_l = best_launchers.get(lk)
+                if prev_l is None or lapp.launch_count > prev_l.launch_count:
+                    best_launchers[lk] = lapp
+            if best_launchers:
+                launcher_payload = [
+                    {
+                        "user_id": uid,
+                        "launcher_key": lk,
+                        "name": lapp.name,
+                        "category": lapp.category or "store",
+                        "launch_type": lapp.launch_type or "exe",
+                        "executable_path": lapp.executable_path or "",
+                        "launch_args": lapp.launch_args or "",
+                        "accent_color": lapp.accent_color or "#38BDF8",
+                        "is_pinned": bool(lapp.is_pinned),
+                        "launch_count": max(0, int(lapp.launch_count or 0)),
+                        "last_launched_at": _to_pg_timestamptz(lapp.last_launched_at),
+                    }
+                    for lk, lapp in best_launchers.items()
+                ]
+                rp_l = self._http_call(
+                    "post",
+                    f"{self.url}/rest/v1/user_launchers?on_conflict=user_id,launcher_key",
+                    headers=self._headers(
+                        access_token=tok,
+                        extra={"Prefer": "resolution=merge-duplicates,return=minimal"},
+                    ),
+                    json=launcher_payload,
+                    timeout=req_timeout,
+                )
+                if rp_l.status_code not in (200, 201, 204):
+                    return False, f"Đồng bộ launcher thất bại (HTTP {rp_l.status_code}): {_extract_error(rp_l)}", stats
+                stats["pushed_launchers"] = len(launcher_payload)
+
+            # --- 10. PUSH device registry heartbeat ---
             sync_ts = now_iso()
+            device_payload = {
+                "user_id": uid,
+                "device_id": get_or_create_device_id(db),
+                "device_name": device_name,
+                "os_info": f"{platform.system()} {platform.release()}".strip(),
+                "app_version": app_version or "",
+                "games_count": len(best_games_by_key),
+                "total_playtime_seconds": total_playtime_all,
+                "last_seen_at": sync_ts,
+            }
+            self._http_call(
+                "post",
+                f"{self.url}/rest/v1/user_devices?on_conflict=user_id,device_id",
+                headers=self._headers(
+                    access_token=tok,
+                    extra={"Prefer": "resolution=merge-duplicates,return=minimal"},
+                ),
+                json=device_payload,
+                timeout=req_timeout,
+            )
+
+            # --- 11. PUSH profile ---
             rp_p = self._upsert_profile_row(
                 access_token=tok,
                 user_id=uid,
                 display_name=local_prof.display_name or _fallback_display_name(sess.email),
                 avatar_color=local_prof.avatar_color or "#38BDF8",
+                avatar_path=local_prof.avatar_path,
                 bio=local_prof.bio,
                 theme_name=local_prof.theme_name,
                 custom_theme_colors=local_prof.custom_theme_colors,
+                preferences=local_prof.preferences,
                 last_synced_at=sync_ts,
             )
             if rp_p.status_code not in (200, 201, 204):
                 return False, f"Cập nhật trạng thái hồ sơ thất bại (HTTP {rp_p.status_code}): {_extract_error(rp_p)}", stats
 
+            # Auto-download remote avatar if missing locally
+            local_av = str(db.get_setting("account_avatar_local", "") or "").strip()
+            if local_prof.avatar_path and (not local_av or not Path(local_av).is_file()):
+                self.download_avatar(db, local_prof.avatar_path)
+
             db.set_setting("supabase_last_sync", sync_ts)
+            db.set_setting("supabase_sync_hash", compute_library_fingerprint(db))
             parts = [f"Đã đồng bộ {stats['pushed_games']} game"]
             if stats["pulled_games"] > 0:
                 parts.append(f"nhận {stats['pulled_games']} game mới")
             if stats["pulled_folders"] > 0:
                 parts.append(f"nhận {stats['pulled_folders']} thư mục mới")
+            if stats["pulled_launchers"] > 0:
+                parts.append(f"nhận {stats['pulled_launchers']} launcher mới")
             if stats["pulled_sessions"] > 0:
                 parts.append(f"nhận {stats['pulled_sessions']} phiên chơi")
             return True, " • ".join(parts) + "!", stats

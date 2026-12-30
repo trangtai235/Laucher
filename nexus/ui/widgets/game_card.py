@@ -1,7 +1,8 @@
 import hashlib
+from functools import lru_cache
 from typing import Optional
 
-from PyQt5.QtCore import QPoint, QRect, QRectF, QSize, Qt, pyqtSignal
+from PyQt5.QtCore import QPoint, QPointF, QRect, QRectF, QSize, Qt, pyqtSignal
 from PyQt5.QtGui import (
     QColor,
     QCursor,
@@ -74,6 +75,7 @@ _KNOWN_BRAND_STYLES = {
 
 
 _FONT_CACHE: dict[tuple[int, bool], QFont] = {}
+_WRAP_CACHE: dict[tuple[str, int, int], list[str]] = {}
 
 
 def _make_px_font(px: int, bold: bool = False) -> QFont:
@@ -88,6 +90,7 @@ def _make_px_font(px: int, bold: bool = False) -> QFont:
     return f
 
 
+@lru_cache(maxsize=512)
 def match_brand_style(title: str) -> Optional[tuple[tuple[str, str, str], str]]:
     norm = normalize_search_text(title)
     for key, style in _KNOWN_BRAND_STYLES.items():
@@ -96,6 +99,7 @@ def match_brand_style(title: str) -> Optional[tuple[tuple[str, str, str], str]]:
     return None
 
 
+@lru_cache(maxsize=512)
 def deterministic_palette(title: str) -> tuple[str, str, str]:
     brand = match_brand_style(title)
     if brand:
@@ -287,8 +291,15 @@ def paint_game_card_to_painter(
 
         if icon_pm is not None:
             icon_sz = int(min(r_ped * 1.42, 68))
-            scaled = icon_pm.scaled(icon_sz, icon_sz, Qt.KeepAspectRatio, Qt.SmoothTransformation)
-            painter.drawPixmap(int(cx - scaled.width() / 2), int(cy - scaled.height() / 2), scaled)
+            iw, ih = icon_pm.width(), icon_pm.height()
+            if iw > 0 and ih > 0:
+                sc = min(icon_sz / iw, icon_sz / ih)
+                dw, dh = iw * sc, ih * sc
+                painter.drawPixmap(
+                    QRectF(cx - dw / 2.0, cy - dh / 2.0, dw, dh),
+                    icon_pm,
+                    QRectF(0, 0, iw, ih),
+                )
         else:
             mono = _initials(game.title)
             mono_px = 26 if len(mono) >= 3 else 30
@@ -397,7 +408,13 @@ def paint_game_card_to_painter(
     title_font = _make_px_font(title_px, bold=True)
     painter.setFont(title_font)
     tfm = QFontMetrics(title_font)
-    lines = _wrap_two_lines(game.title, tfm, int(text_w))
+    wrap_key = (game.title, title_px, int(text_w))
+    lines = _WRAP_CACHE.get(wrap_key)
+    if lines is None:
+        if len(_WRAP_CACHE) >= 512:
+            _WRAP_CACHE.clear()
+        lines = _wrap_two_lines(game.title, tfm, int(text_w))
+        _WRAP_CACHE[wrap_key] = lines
     line_h = tfm.height() + 1
 
     sub_bottom_y = y0 + h - 24
@@ -451,6 +468,12 @@ def paint_game_card_to_painter(
     painter.setPen(pen)
     painter.setBrush(Qt.NoBrush)
     painter.drawRoundedRect(inner, radius, radius)
+    if not fast_render:
+        painter.setPen(QPen(QColor(255, 255, 255, 26), 1.0))
+        painter.drawLine(
+            QPointF(inner.left() + radius, inner.top() + 1.0),
+            QPointF(inner.right() - radius, inner.top() + 1.0),
+        )
     painter.restore()
 
 

@@ -29,6 +29,7 @@ DB_PATH = DATA_DIR / "library.db"
 COVERS_DIR = DATA_DIR / "covers"
 HEROES_DIR = DATA_DIR / "heroes"
 ICONS_DIR = DATA_DIR / "icons"
+AVATARS_DIR = DATA_DIR / "avatars"
 ASSETS_DIR = DATA_DIR / "assets"
 LOGS_DIR = DATA_DIR / "logs"
 
@@ -219,8 +220,12 @@ DEFAULT_SETTINGS = {
     "play_reminder_minutes": 0,
     "account_display_name": "",
     "account_avatar_color": "#38BDF8",
+    "account_avatar_path": "",
+    "account_avatar_local": "",
     "account_bio": "",
     "account_auto_sync": True,
+    "device_id": "",
+    "supabase_sync_hash": "",
     "supabase_url": "",
     "supabase_key": "",
     "supabase_email": "",
@@ -240,7 +245,7 @@ CARD_SIZES = {
 
 
 def ensure_directories() -> None:
-    for d in (DATA_DIR, COVERS_DIR, HEROES_DIR, ICONS_DIR, ASSETS_DIR, LOGS_DIR):
+    for d in (DATA_DIR, COVERS_DIR, HEROES_DIR, ICONS_DIR, AVATARS_DIR, ASSETS_DIR, LOGS_DIR):
         d.mkdir(parents=True, exist_ok=True)
 
 

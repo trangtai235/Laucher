@@ -65,8 +65,11 @@ class TestV011Supabase(unittest.TestCase):
         self.assertIn("with check", low)
         self.assertIn("security invoker", low)
         self.assertIn("set search_path = ''", low)
-        self.assertIn("revoke all on table public.profiles, public.user_folders, public.user_games, public.user_play_sessions from anon, public", low)
-        self.assertIn("grant select, insert, update, delete on table public.profiles, public.user_folders, public.user_games, public.user_play_sessions to authenticated", low)
+        self.assertIn("revoke all on table public.profiles, public.user_folders, public.user_games, public.user_play_sessions, public.user_launchers, public.user_devices, public.game_artwork_catalog from anon, public", low)
+        self.assertIn("grant select, insert, update, delete on table public.profiles, public.user_folders, public.user_games, public.user_play_sessions, public.user_launchers, public.user_devices, public.game_artwork_catalog to authenticated", low)
+        self.assertIn("('nexus-media', 'nexus-media', false", low)
+        self.assertIn("('nexus-saves', 'nexus-saves', false", low)
+        self.assertIn("(storage.foldername(name))[1] = (select auth.uid()::text)", low)
         self.assertNotIn("auth.role()", low)
         self.assertNotIn("security definer", low)
 

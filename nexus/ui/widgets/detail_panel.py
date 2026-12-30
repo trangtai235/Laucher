@@ -30,7 +30,7 @@ from .game_card import _initials, deterministic_palette
 class _HeroHeader(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setFixedHeight(142)
+        self.setFixedHeight(118)
         self._hero_pm: Optional[QPixmap] = None
         self._cover_pm: Optional[QPixmap] = None
         self._scaled_bg: Optional[QPixmap] = None
@@ -88,23 +88,23 @@ class _HeroHeader(QWidget):
         painter.fillRect(self.rect(), fade)
 
         # Mini poster thumbnail in bottom-left of hero
-        poster_rect = QRectF(16, h - 92, 62, 84)
+        poster_rect = QRectF(14, h - 80, 54, 72)
         clip = QPainterPath()
-        clip.addRoundedRect(poster_rect, 9, 9)
+        clip.addRoundedRect(poster_rect, 8, 8)
         painter.save()
         painter.setClipPath(clip)
         if self._cover_pm is not None:
             pm = self._cover_pm
             if pm.width() / max(1, pm.height()) > 1.2:
                 painter.fillRect(poster_rect, QColor(theme["card"]))
-                scaled_p = pm.scaled(62, 84, Qt.KeepAspectRatio, Qt.SmoothTransformation)
-                px = int(poster_rect.x() + (62 - scaled_p.width()) / 2)
-                py = int(poster_rect.y() + (84 - scaled_p.height()) / 2)
+                scaled_p = pm.scaled(54, 72, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+                px = int(poster_rect.x() + (54 - scaled_p.width()) / 2)
+                py = int(poster_rect.y() + (72 - scaled_p.height()) / 2)
                 painter.drawPixmap(px, py, scaled_p)
             else:
-                scaled_p = pm.scaled(62, 84, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
-                px = int(poster_rect.x() + (62 - scaled_p.width()) / 2)
-                py = int(poster_rect.y() + (84 - scaled_p.height()) / 2)
+                scaled_p = pm.scaled(54, 72, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
+                px = int(poster_rect.x() + (54 - scaled_p.width()) / 2)
+                py = int(poster_rect.y() + (72 - scaled_p.height()) / 2)
                 painter.drawPixmap(px, py, scaled_p)
         else:
             c1, c2, _ = deterministic_palette(self._title)
@@ -192,13 +192,13 @@ class DetailPanel(QWidget):
         body_layout.addWidget(self._hero)
 
         inner = QVBoxLayout()
-        inner.setContentsMargins(14, 8, 14, 8)
-        inner.setSpacing(9)
+        inner.setContentsMargins(14, 6, 14, 8)
+        inner.setSpacing(7)
 
         # Title & platform badge
         self._title_lbl = QLabel("")
         self._title_lbl.setWordWrap(True)
-        self._title_lbl.setStyleSheet("font-size: 18px; font-weight: 800; color: #F8FAFC;")
+        self._title_lbl.setStyleSheet("font-size: 16px; font-weight: 800; color: #F8FAFC;")
         inner.addWidget(self._title_lbl)
 
         self._plat_lbl = QLabel("")
@@ -225,7 +225,7 @@ class DetailPanel(QWidget):
         # Primary Play / Stop Tracking button
         self._play_btn = QPushButton("▶  CHƠI NGAY")
         self._play_btn.setObjectName("PlayButton")
-        self._play_btn.setFixedHeight(44)
+        self._play_btn.setFixedHeight(38)
         self._play_btn.setMinimumWidth(0)
         self._play_btn.setCursor(Qt.PointingHandCursor)
         self._play_btn.clicked.connect(self._on_play_click)
@@ -313,17 +313,17 @@ class DetailPanel(QWidget):
 
         self._notes_edit = QPlainTextEdit()
         self._notes_edit.setPlaceholderText("Ví dụ: Save game, phím tắt, tiến độ cốt truyện, mod đã cài...")
-        self._notes_edit.setFixedHeight(62)
+        self._notes_edit.setFixedHeight(50)
         self._notes_edit.textChanged.connect(self._on_notes_text_changed)
         inner.addWidget(self._notes_edit)
 
-        # Action toolbar grid (balanced 4x2 fits without scrolling)
+        # Action toolbar grid (balanced 4x2 fits completely above the fold at 720px height)
         act_lbl = QLabel("Thao tác nhanh  (kéo thả ảnh vào đây để đổi ảnh bìa)")
         act_lbl.setStyleSheet("font-size: 11px; color: #94A3B8; font-weight: 600;")
         inner.addWidget(act_lbl)
 
         grid = QGridLayout()
-        grid.setSpacing(6)
+        grid.setSpacing(5)
         self._btn_fav = QPushButton("☆ Yêu thích")
         self._btn_pin = QPushButton("Ghim đầu")
         self._btn_folder = QPushButton("Mở thư mục")
@@ -345,8 +345,8 @@ class DetailPanel(QWidget):
             self._btn_delete,
         ):
             b.setCursor(Qt.PointingHandCursor)
-            b.setFixedHeight(32)
-            b.setStyleSheet("padding: 4px 7px; font-size: 12px;")
+            b.setFixedHeight(28)
+            b.setStyleSheet("padding: 3px 7px; font-size: 11px;")
 
         self._btn_fav.clicked.connect(lambda: self._game and self._game.id and self.favorite_toggled.emit(self._game.id))
         self._btn_pin.clicked.connect(lambda: self._game and self._game.id and self.pin_toggled.emit(self._game.id))
@@ -383,7 +383,7 @@ class DetailPanel(QWidget):
         box = QFrame()
         box.setObjectName("StatBox")
         lay = QVBoxLayout(box)
-        lay.setContentsMargins(8, 8, 8, 8)
+        lay.setContentsMargins(6, 6, 6, 6)
         lay.setSpacing(2)
         v = QLabel(value)
         v.setAlignment(Qt.AlignCenter)

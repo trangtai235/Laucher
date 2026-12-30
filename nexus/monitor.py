@@ -13,6 +13,9 @@ class SystemMonitor(QObject):
         super().__init__(parent)
         self._enabled = True
         self._proc = psutil.Process()
+        self._tick_count = 0
+        self._last_batt_pct: Optional[int] = None
+        self._last_batt_plugged: bool = False
         self._timer = QTimer(self)
         self._timer.setInterval(max(1000, int(interval_ms)))
         self._timer.timeout.connect(self.sample)
@@ -56,13 +59,19 @@ class SystemMonitor(QObject):
             stats.ram_total_gb = mem.total / (1024 ** 3)
         except Exception:
             pass
-        try:
-            batt = psutil.sensors_battery()
-            if batt is not None:
-                stats.battery_percent = int(round(batt.percent))
-                stats.battery_plugged = bool(batt.power_plugged)
-        except Exception:
-            pass
+        if self._tick_count % 5 == 0:
+            try:
+                batt = psutil.sensors_battery()
+                if batt is not None:
+                    self._last_batt_pct = int(round(batt.percent))
+                    self._last_batt_plugged = bool(batt.power_plugged)
+                else:
+                    self._last_batt_pct = None
+            except Exception:
+                pass
+        stats.battery_percent = self._last_batt_pct
+        stats.battery_plugged = self._last_batt_plugged
+        self._tick_count += 1
         try:
             stats.app_ram_mb = round(self._proc.memory_info().rss / (1024 * 1024), 1)
         except Exception:

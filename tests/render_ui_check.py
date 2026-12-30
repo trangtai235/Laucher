@@ -359,22 +359,19 @@ def main():
     doc_st.grab().save(str(OUT_DIR / "ui_v010_doctor_storage.png"))
     doc_st.close()
 
-    # v0.2.0 Nexus Accounts UI: Login, Register, Gamer Profile, Sidebar Signed-In Card, Clean Settings Cloud Tab
+    # v0.3.0 Pro UI + Circular Photo Avatar + Level Badge + Devices + Cloud Saves
     import time
     from nexus.supabase_sync import SupabaseSession, save_session_to_db
     from nexus.ui.dialogs.account_dialog import AccountDialog
 
-    acc_login = AccountDialog(db, initial_mode="login", parent=win)
-    acc_login.show()
-    pump(app, 12)
-    acc_login.grab().save(str(OUT_DIR / "ui_v020_account_login.png"))
-    acc_login.close()
-
-    acc_reg = AccountDialog(db, initial_mode="register", parent=win)
-    acc_reg.show()
-    pump(app, 12)
-    acc_reg.grab().save(str(OUT_DIR / "ui_v020_account_register.png"))
-    acc_reg.close()
+    # Generate a crisp sample avatar photo for visual verification
+    av_path = Path(tmp_data.name) / "demo_avatar.jpg"
+    av_img = Image.new("RGB", (200, 200), (14, 165, 233))
+    av_draw = ImageDraw.Draw(av_img)
+    av_draw.ellipse([20, 20, 180, 180], fill=(236, 72, 153))
+    av_draw.ellipse([58, 52, 142, 136], fill=(248, 250, 252))
+    av_draw.arc([40, 118, 160, 210], 180, 360, fill=(248, 250, 252), width=18)
+    av_img.save(av_path, "JPEG", quality=92)
 
     save_session_to_db(
         db,
@@ -388,29 +385,39 @@ def main():
     )
     db.set_setting("account_display_name", "TaiGamer")
     db.set_setting("account_avatar_color", "#38BDF8")
+    db.set_setting("account_avatar_local", str(av_path))
     db.set_setting("account_bio", "GTA V • VALORANT • RPG")
     db.set_setting("supabase_last_sync", datetime.now().isoformat(timespec="seconds"))
 
+    win._refresh_sidebar_account()
+    win.resize(1320, 720)
+    win._select_game(1)
+    get_pixmap_cache().get_sync(bright_gta, 184, 276)
+    pump(app, 18)
+    win.grab().save(str(OUT_DIR / "ui_v030_main_pro.png"))
+
     acc_prof = AccountDialog(db, parent=win)
+    acc_prof._update_devices_label(
+        [
+            {"device_name": "LAPTOP-TAI", "app_version": APP_VERSION},
+            {"device_name": "DESKTOP-HOME", "app_version": APP_VERSION},
+        ]
+    )
     acc_prof.show()
     pump(app, 12)
-    acc_prof.grab().save(str(OUT_DIR / "ui_v020_account_profile.png"))
+    acc_prof.grab().save(str(OUT_DIR / "ui_v030_account_profile_pro.png"))
     acc_prof.close()
 
-    win._refresh_sidebar_account()
+    ex_cloud = GameExtrasDialog(db, db.get_game(1), initial_tab=0, parent=win)
+    ex_cloud.show()
     pump(app, 12)
-    win.grab().save(str(OUT_DIR / "ui_v020_main_signed_in.png"))
-
-    sd_clean = SettingsDialog(db, initial_tab=2, parent=win)
-    sd_clean.show()
-    pump(app, 12)
-    sd_clean.grab().save(str(OUT_DIR / "ui_v020_settings_clean_cloud.png"))
-    sd_clean.close()
+    ex_cloud.grab().save(str(OUT_DIR / "ui_v030_saves_cloud.png"))
+    ex_cloud.close()
 
     win._force_quit = True
     win._cleanup_resources()
     tmp_data.cleanup()
-    print("Rendered v0.2.0 screenshots to:", OUT_DIR)
+    print("Rendered v0.3.0 screenshots to:", OUT_DIR)
 
 
 if __name__ == "__main__":

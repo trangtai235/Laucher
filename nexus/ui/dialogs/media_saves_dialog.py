@@ -1,7 +1,8 @@
 from pathlib import Path
+from typing import Optional
 
-from PyQt5.QtCore import Qt, pyqtSignal
-from PyQt5.QtGui import QPixmap
+from PyQt5.QtCore import Qt, QThread, pyqtSignal
+from PyQt5.QtGui import QIcon, QPixmap
 from PyQt5.QtWidgets import (
     QDialog,
     QFileDialog,
@@ -30,8 +31,43 @@ from ...save_backup import (
     restore_game_save,
     suggest_save_folders,
 )
+from ...supabase_sync import SupabaseSyncClient, load_session_from_db
 from ...utils import open_folder_in_explorer
 from ..theme import get_current_theme
+
+
+class _CloudSaveWorker(QThread):
+    done = pyqtSignal(str, bool, str, object)  # action, ok, message, path_or_none
+
+    def __init__(self, action: str, db: GameDatabase, game: Game, zip_path: Optional[Path] = None, dest_dir: Optional[Path] = None):
+        super().__init__()
+        self._action = action
+        self._db = db
+        self._game = game
+        self._zip_path = zip_path
+        self._dest_dir = dest_dir
+
+    def run(self):
+        client = SupabaseSyncClient()
+        try:
+            if self._action == "upload":
+                zp = self._zip_path
+                if zp is None:
+                    ok_bak, msg_bak, created = backup_game_save(self._game)
+                    if not ok_bak or created is None:
+                        self.done.emit("upload", False, msg_bak, None)
+                        return
+                    zp = created
+                ok, msg = client.upload_game_save_zip(self._db, self._game, zp)
+                self.done.emit("upload", ok, msg, str(zp) if ok else None)
+            elif self._action == "download":
+                dest = self._dest_dir or (get_save_backups_dir() / f"game_{self._game.id}")
+                ok, msg, out_p = client.download_game_save_zip(self._db, self._game, dest)
+                self.done.emit("download", ok, msg, str(out_p) if out_p else None)
+        except Exception as exc:
+            self.done.emit(self._action, False, str(exc), None)
+        finally:
+            client.close()
 
 
 class _ImageLightboxDialog(QDialog):
@@ -65,6 +101,7 @@ class GameExtrasDialog(QDialog):
         super().__init__(parent)
         self.db = db
         self.game = game
+        self._cloud_worker: Optional[_CloudSaveWorker] = None
 
         self.setWindowTitle(f"Save Game & Ảnh chụp — {game.title}")
         self.resize(720, 540)
@@ -148,6 +185,34 @@ class GameExtrasDialog(QDialog):
         act.addWidget(btn_open_bak)
         act.addStretch()
         cl.addLayout(act)
+
+        cloud_row = QHBoxLayout()
+        cloud_row.setSpacing(6)
+        signed_in = load_session_from_db(self.db) is not None
+        self._btn_cloud_push = QPushButton("Đẩy Save lên Cloud")
+        self._btn_cloud_push.setObjectName("AccentButton")
+        self._btn_cloud_push.setCursor(Qt.PointingHandCursor)
+        self._btn_cloud_push.setEnabled(signed_in)
+        self._btn_cloud_push.clicked.connect(self._cloud_upload_save)
+        self._btn_cloud_pull = QPushButton("Tải Save từ Cloud")
+        self._btn_cloud_pull.setObjectName("SecondaryButton")
+        self._btn_cloud_pull.setCursor(Qt.PointingHandCursor)
+        self._btn_cloud_pull.setEnabled(signed_in)
+        self._btn_cloud_pull.clicked.connect(self._cloud_download_save)
+        tip = (
+            "Sao lưu/khôi phục file save ZIP (tối đa 10 MB) qua Supabase Storage"
+            if signed_in
+            else "Đăng nhập tài khoản Nexus để sao lưu Save lên Cloud (tối đa 10 MB)"
+        )
+        self._btn_cloud_push.setToolTip(tip)
+        self._btn_cloud_pull.setToolTip(tip)
+        cloud_row.addWidget(self._btn_cloud_push)
+        cloud_row.addWidget(self._btn_cloud_pull)
+        self._cloud_save_status = QLabel("" if signed_in else "Đăng nhập để dùng Cloud Save (≤ 10 MB)")
+        self._cloud_save_status.setWordWrap(True)
+        self._cloud_save_status.setStyleSheet(f"font-size: 11px; color: {theme['text_muted']};")
+        cloud_row.addWidget(self._cloud_save_status, 1)
+        cl.addLayout(cloud_row)
         lay.addWidget(card)
 
         list_card = QFrame()
@@ -242,6 +307,61 @@ class GameExtrasDialog(QDialog):
             self._refresh_backups()
         else:
             QMessageBox.warning(self, "Không thể sao lưu", msg)
+
+    def _cloud_upload_save(self) -> None:
+        if self._cloud_worker is not None and self._cloud_worker.isRunning():
+            return
+        self._save_paths()
+        it = self._backup_list.currentItem()
+        selected_zip = Path(str(it.data(Qt.UserRole))) if (it is not None and it.data(Qt.UserRole)) else None
+        if selected_zip is None and not self.game.save_dir:
+            QMessageBox.warning(self, "Thiếu thư mục Save", "Vui lòng chọn thư mục Save Game trước.")
+            return
+        self._btn_cloud_push.setEnabled(False)
+        self._btn_cloud_pull.setEnabled(False)
+        self._cloud_save_status.setStyleSheet("font-size: 11px; color: #38BDF8;")
+        self._cloud_save_status.setText("Đang đẩy Save lên Cloud...")
+        self._cloud_worker = _CloudSaveWorker("upload", self.db, self.game, zip_path=selected_zip)
+        self._cloud_worker.done.connect(self._on_cloud_save_done)
+        self._cloud_worker.start()
+
+    def _cloud_download_save(self) -> None:
+        if self._cloud_worker is not None and self._cloud_worker.isRunning():
+            return
+        self._save_paths()
+        self._btn_cloud_push.setEnabled(False)
+        self._btn_cloud_pull.setEnabled(False)
+        self._cloud_save_status.setStyleSheet("font-size: 11px; color: #38BDF8;")
+        self._cloud_save_status.setText("Đang tải Save từ Cloud...")
+        dest = get_save_backups_dir() / f"game_{self.game.id}" if self.game.id is not None else get_save_backups_dir()
+        self._cloud_worker = _CloudSaveWorker("download", self.db, self.game, dest_dir=dest)
+        self._cloud_worker.done.connect(self._on_cloud_save_done)
+        self._cloud_worker.start()
+
+    def _on_cloud_save_done(self, action: str, ok: bool, msg: str, path_str) -> None:
+        signed_in = load_session_from_db(self.db) is not None
+        self._btn_cloud_push.setEnabled(signed_in)
+        self._btn_cloud_pull.setEnabled(signed_in)
+        self._cloud_save_status.setStyleSheet(f"font-size: 11px; color: {'#34D399' if ok else '#FCA5A5'};")
+        self._cloud_save_status.setText(msg)
+        if action == "upload" and ok:
+            self._refresh_backups()
+        elif action == "download" and ok and path_str:
+            target = self.save_dir_edit.text().strip()
+            if target:
+                ans = QMessageBox.question(
+                    self,
+                    "Khôi phục Save từ Cloud",
+                    f"{msg}\nGiải nén & ghi đè vào:\n{target}?",
+                    QMessageBox.Yes | QMessageBox.No,
+                    QMessageBox.No,
+                )
+                if ans == QMessageBox.Yes:
+                    r_ok, r_msg = restore_game_save(Path(str(path_str)), Path(target))
+                    if r_ok:
+                        QMessageBox.information(self, "Khôi phục thành công", r_msg)
+                    else:
+                        QMessageBox.warning(self, "Khôi phục thất bại", r_msg)
 
     def _open_backup_folder(self) -> None:
         if self.game.id is None:
@@ -344,3 +464,15 @@ class GameExtrasDialog(QDialog):
                 btn.setText(fp.name[:16])
             btn.clicked.connect(lambda checked=False, p=fp: _ImageLightboxDialog(p, self).exec_())
             self._shot_grid.addWidget(btn, idx // cols, idx % cols)
+
+    def _stop_cloud_worker(self) -> None:
+        if self._cloud_worker is not None and self._cloud_worker.isRunning():
+            self._cloud_worker.wait(2500)
+
+    def reject(self) -> None:
+        self._stop_cloud_worker()
+        super().reject()
+
+    def closeEvent(self, event) -> None:
+        self._stop_cloud_worker()
+        super().closeEvent(event)

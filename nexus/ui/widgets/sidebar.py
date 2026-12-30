@@ -2,7 +2,7 @@ from pathlib import Path
 from typing import Optional
 
 from PyQt5.QtCore import Qt, pyqtSignal
-from PyQt5.QtGui import QPixmap
+from PyQt5.QtGui import QPainter, QPainterPath, QPixmap
 from PyQt5.QtWidgets import (
     QAction,
     QFrame,
@@ -153,6 +153,30 @@ def _account_avatar_fg(hex_color: str) -> str:
         return "#0B0F17"
 
 
+def _make_circular_avatar_pixmap(path_str: str, size: int = 32) -> Optional[QPixmap]:
+    if not path_str or not Path(path_str).is_file():
+        return None
+    src = QPixmap(path_str)
+    if src.isNull():
+        return None
+    w, h = src.width(), src.height()
+    side = min(w, h)
+    cropped = src.copy((w - side) // 2, (h - side) // 2, side, side).scaled(
+        size, size, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation
+    )
+    out = QPixmap(size, size)
+    out.fill(Qt.transparent)
+    p = QPainter(out)
+    p.setRenderHint(QPainter.Antialiasing, True)
+    p.setRenderHint(QPainter.SmoothPixmapTransform, True)
+    clip = QPainterPath()
+    clip.addEllipse(0, 0, size, size)
+    p.setClipPath(clip)
+    p.drawPixmap(0, 0, cropped)
+    p.end()
+    return out
+
+
 class _AccountCard(QPushButton):
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -163,7 +187,9 @@ class _AccountCard(QPushButton):
         self._display_name = ""
         self._email = ""
         self._avatar_color = "#38BDF8"
+        self._avatar_local_path = ""
         self._status_text = ""
+        self._has_photo = False
 
         row = QHBoxLayout(self)
         row.setContentsMargins(9, 0, 10, 0)
@@ -198,20 +224,31 @@ class _AccountCard(QPushButton):
         email: str = "",
         avatar_color: str = "#38BDF8",
         status_text: str = "",
+        avatar_local_path: str = "",
     ) -> None:
         self._signed_in = bool(signed_in)
         self._display_name = (display_name or "").strip()
         self._email = (email or "").strip()
         self._avatar_color = (avatar_color or "#38BDF8").strip()
+        self._avatar_local_path = (avatar_local_path or "").strip()
         self._status_text = (status_text or "").strip()
+        self._has_photo = False
         if self._signed_in:
             shown = self._display_name or (self._email.split("@", 1)[0] if "@" in self._email else "Game thủ")
             self._name_lbl.setText(shown)
-            self._avatar_lbl.setText((shown[:1] or "N").upper())
+            pm = _make_circular_avatar_pixmap(self._avatar_local_path, 32)
+            if pm is not None:
+                self._avatar_lbl.setPixmap(pm)
+                self._avatar_lbl.setText("")
+                self._has_photo = True
+            else:
+                self._avatar_lbl.clear()
+                self._avatar_lbl.setText((shown[:1] or "N").upper())
             self._sub_lbl.setText(self._status_text or "● Đã đồng bộ")
             tip = f"{shown} ({self._email})" if self._email else shown
             self.setToolTip(f"Tài khoản: {tip} — bấm để xem hồ sơ & đồng bộ")
         else:
+            self._avatar_lbl.clear()
             self._name_lbl.setText("Đăng nhập Nexus")
             self._avatar_lbl.setText("N")
             self._sub_lbl.setText(self._status_text or "Chế độ Khách • Offline")
@@ -227,11 +264,14 @@ class _AccountCard(QPushButton):
             f"border-color: {theme['accent']}; }}"
         )
         if self._signed_in:
-            fg = _account_avatar_fg(self._avatar_color)
-            self._avatar_lbl.setStyleSheet(
-                f"background-color: {self._avatar_color}; color: {fg}; "
-                "border-radius: 16px; font-size: 13px; font-weight: 800;"
-            )
+            if self._has_photo:
+                self._avatar_lbl.setStyleSheet("background: transparent; border-radius: 16px;")
+            else:
+                fg = _account_avatar_fg(self._avatar_color)
+                self._avatar_lbl.setStyleSheet(
+                    f"background-color: {self._avatar_color}; color: {fg}; "
+                    "border-radius: 16px; font-size: 13px; font-weight: 800;"
+                )
             self._name_lbl.setStyleSheet(
                 f"background: transparent; color: {theme['text_primary']}; font-size: 12px; font-weight: 700;"
             )
@@ -322,6 +362,12 @@ class Sidebar(QWidget):
         self._account_card = _AccountCard()
         self._account_card.clicked.connect(self.account_clicked.emit)
         root.addWidget(self._account_card)
+
+        self._account_divider = QFrame()
+        self._account_divider.setFrameShape(QFrame.HLine)
+        self._account_divider.setFixedHeight(1)
+        self._account_divider.setStyleSheet(f"background-color: {get_current_theme()['border']}; border: none;")
+        root.addWidget(self._account_divider)
 
         # Scrollable nav area
         scroll = QScrollArea()
@@ -827,6 +873,7 @@ class Sidebar(QWidget):
         email: str = "",
         avatar_color: str = "#38BDF8",
         status_text: str = "",
+        avatar_local_path: str = "",
     ) -> None:
         self._account_card.set_account_state(
             signed_in=signed_in,
@@ -834,11 +881,13 @@ class Sidebar(QWidget):
             email=email,
             avatar_color=avatar_color,
             status_text=status_text,
+            avatar_local_path=avatar_local_path,
         )
 
     def refresh_theme(self) -> None:
         theme = get_current_theme()
         self._account_card.refresh_theme()
+        self._account_divider.setStyleSheet(f"background-color: {theme['border']}; border: none;")
         self._set_icon_lbl.setStyleSheet(f"background: transparent; font-size: 14px; color: {theme['accent']};")
         self._set_txt_lbl.setStyleSheet(
             f"background: transparent; font-size: 13px; font-weight: 600; color: {theme['text_primary']};"

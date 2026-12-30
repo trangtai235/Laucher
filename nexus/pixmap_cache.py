@@ -20,7 +20,8 @@ def _decode_scaled_qimage(
 ) -> Optional[QImage]:
     try:
         p = Path(path_str)
-        if not p.is_file() or p.stat().st_size < _MIN_FILE_BYTES:
+        st = p.stat()
+        if st.st_size < _MIN_FILE_BYTES:
             return None
         with Image.open(p) as im:
             w, h = im.size
@@ -114,6 +115,8 @@ class PixmapCache(QObject):
         self._total_bytes = 0
         self._inflight: set[tuple] = set()
         self._failed: set[tuple] = set()
+        self._path_key_cache: dict[tuple[str, int, int], tuple] = {}
+        self._missing_paths: set[str] = set()
         self._pool = QThreadPool(self)
         self._pool.setMaxThreadCount(max(1, int(max_threads)))
         self._signals = _DecodeSignals(self)
@@ -130,6 +133,25 @@ class PixmapCache(QObject):
             return (os.path.normcase(path_str), st.st_mtime_ns, int(target_w), int(target_h))
         except OSError:
             return None
+
+    def _resolve_key(self, path_str: str, target_w: int, target_h: int) -> Optional[tuple]:
+        if not path_str:
+            return None
+        norm = os.path.normcase(path_str)
+        if norm in self._missing_paths:
+            return None
+        pk = (norm, int(target_w), int(target_h))
+        cached = self._path_key_cache.get(pk)
+        if cached is not None:
+            return cached
+        key = self._make_key(path_str, target_w, target_h)
+        if key is None:
+            self._missing_paths.add(norm)
+            return None
+        if len(self._path_key_cache) >= 2048:
+            self._path_key_cache.clear()
+        self._path_key_cache[pk] = key
+        return key
 
     def configure(self, low_ram: bool = False) -> None:
         self._low_ram = bool(low_ram)
@@ -183,7 +205,7 @@ class PixmapCache(QObject):
     def get_sync(self, path_str: Optional[str], target_w: int = 200, target_h: int = 300) -> Optional[QPixmap]:
         if not path_str:
             return None
-        key = self._make_key(path_str, target_w, target_h)
+        key = self._resolve_key(path_str, target_w, target_h)
         if key is None or key in self._failed:
             return None
         if key in self._entries:
@@ -209,7 +231,7 @@ class PixmapCache(QObject):
     def get_or_request(self, path_str: Optional[str], target_w: int = 200, target_h: int = 300) -> Optional[QPixmap]:
         if not path_str:
             return None
-        key = self._make_key(path_str, target_w, target_h)
+        key = self._resolve_key(path_str, target_w, target_h)
         if key is None or key in self._failed:
             return None
         if key in self._entries:
@@ -238,6 +260,9 @@ class PixmapCache(QObject):
             _, b = self._entries.pop(k)
             self._total_bytes = max(0, self._total_bytes - b)
         self._failed = {k for k in self._failed if k[0] != norm}
+        for pk in [pk for pk in self._path_key_cache if pk[0] == norm]:
+            self._path_key_cache.pop(pk, None)
+        self._missing_paths.discard(norm)
 
     def trim_to(self, fraction: float = 0.35) -> None:
         fraction = max(0.0, min(1.0, fraction))
@@ -251,6 +276,8 @@ class PixmapCache(QObject):
         self._entries.clear()
         self._failed.clear()
         self._inflight.clear()
+        self._path_key_cache.clear()
+        self._missing_paths.clear()
         self._total_bytes = 0
         try:
             QPixmapCache.clear()

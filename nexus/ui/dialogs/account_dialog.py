@@ -1,11 +1,14 @@
+import os
 from datetime import datetime
+from pathlib import Path
 from typing import Optional
 
 from PyQt5.QtCore import Qt, QThread, pyqtSignal
-from PyQt5.QtGui import QPixmap
+from PyQt5.QtGui import QPainter, QPainterPath, QPixmap
 from PyQt5.QtWidgets import (
     QCheckBox,
     QDialog,
+    QFileDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -22,11 +25,36 @@ from ...config import ACCOUNT_AVATAR_COLORS, ASSETS_DIR
 from ...database import GameDatabase
 from ...supabase_sync import (
     SupabaseSyncClient,
+    compute_gamer_level,
     load_profile_from_db,
     load_session_from_db,
     save_session_to_db,
 )
 from ..theme import get_current_theme
+
+
+def _make_round_photo(path_str: str, size: int = 54) -> Optional[QPixmap]:
+    if not path_str or not Path(path_str).is_file():
+        return None
+    src = QPixmap(path_str)
+    if src.isNull():
+        return None
+    w, h = src.width(), src.height()
+    side = min(w, h)
+    cropped = src.copy((w - side) // 2, (h - side) // 2, side, side).scaled(
+        size, size, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation
+    )
+    out = QPixmap(size, size)
+    out.fill(Qt.transparent)
+    p = QPainter(out)
+    p.setRenderHint(QPainter.Antialiasing, True)
+    p.setRenderHint(QPainter.SmoothPixmapTransform, True)
+    clip = QPainterPath()
+    clip.addEllipse(0, 0, size, size)
+    p.setClipPath(clip)
+    p.drawPixmap(0, 0, cropped)
+    p.end()
+    return out
 
 
 def _avatar_text_color(hex_color: str) -> str:
@@ -73,6 +101,7 @@ class _AccountWorker(QThread):
         display_name: str = "",
         avatar_color: str = "#38BDF8",
         bio: str = "",
+        image_path: str = "",
     ):
         super().__init__()
         self._action = action
@@ -82,6 +111,7 @@ class _AccountWorker(QThread):
         self._display_name = display_name
         self._avatar_color = avatar_color
         self._bio = bio
+        self._image_path = image_path
 
     def run(self):
         client = SupabaseSyncClient()
@@ -93,7 +123,7 @@ class _AccountWorker(QThread):
                     return
                 save_session_to_db(self._db, sess)
                 client.fetch_profile(self._db)
-                sync_ok, sync_msg, stats = client.sync_library(self._db, app_version=APP_VERSION)
+                sync_ok, sync_msg, stats = client.sync_library(self._db, app_version=APP_VERSION, force=True)
                 final_msg = f"Đăng nhập thành công! {sync_msg}" if sync_ok else f"Đăng nhập thành công ({sync_msg})"
                 self.done.emit(self._action, True, final_msg, stats if sync_ok else {})
             elif self._action == "signup":
@@ -105,7 +135,7 @@ class _AccountWorker(QThread):
                     save_session_to_db(self._db, sess)
                     if self._display_name.strip():
                         self._db.set_setting("account_display_name", self._display_name.strip())
-                    sync_ok, sync_msg, stats = client.sync_library(self._db, app_version=APP_VERSION)
+                    sync_ok, sync_msg, stats = client.sync_library(self._db, app_version=APP_VERSION, force=True)
                     final_msg = f"{msg} {sync_msg}" if sync_ok else msg
                     self.done.emit(self._action, True, final_msg, {"signed_in": True, "stats": stats})
                 else:
@@ -114,8 +144,17 @@ class _AccountWorker(QThread):
                 ok, msg = client.send_password_reset(self._email)
                 self.done.emit(self._action, ok, msg, None)
             elif self._action == "sync":
-                ok, msg, stats = client.sync_library(self._db, app_version=APP_VERSION)
-                self.done.emit(self._action, ok, msg, stats)
+                ok, msg, stats = client.sync_library(self._db, app_version=APP_VERSION, force=True)
+                devices = client.list_user_devices(self._db) if ok else []
+                payload = dict(stats)
+                payload["devices"] = devices
+                self.done.emit(self._action, ok, msg, payload)
+            elif self._action == "load_devices":
+                devices = client.list_user_devices(self._db)
+                self.done.emit(self._action, True, "", devices)
+            elif self._action == "upload_avatar":
+                ok, msg, local_path = client.upload_avatar(self._db, Path(self._image_path))
+                self.done.emit(self._action, ok, msg, local_path)
             elif self._action == "update_profile":
                 ok, msg, prof = client.update_profile(
                     self._db, self._display_name, self._avatar_color, self._bio
@@ -137,6 +176,8 @@ class _AccountWorker(QThread):
                 )
         except Exception as exc:
             self.done.emit(self._action, False, str(exc), None)
+        finally:
+            client.close()
 
 
 class _ChangePasswordDialog(QDialog):
@@ -217,8 +258,8 @@ class AccountDialog(QDialog):
         self._color_btns: dict[str, QPushButton] = {}
 
         self.setWindowTitle("Tài khoản Nexus")
-        self.resize(470, 560)
-        self.setMinimumWidth(420)
+        self.resize(484, 616)
+        self.setMinimumWidth(430)
 
         root = QVBoxLayout(self)
         root.setContentsMargins(18, 16, 18, 16)
@@ -231,6 +272,10 @@ class AccountDialog(QDialog):
 
         self._set_auth_mode(self._mode)
         self._refresh_view()
+        if self._stack.currentIndex() == 1 and os.environ.get("NEXUS_NO_AUTO_FETCH") != "1":
+            self._worker = _AccountWorker("load_devices", self.db)
+            self._worker.done.connect(self._on_worker_done)
+            self._worker.start()
 
     def _card(self, title: str = ""):
         card = QFrame()
@@ -426,16 +471,37 @@ class AccountDialog(QDialog):
 
         meta_col = QVBoxLayout()
         meta_col.setSpacing(2)
+        name_row = QHBoxLayout()
+        name_row.setSpacing(8)
         self._prof_name_lbl = QLabel("Game thủ")
         self._prof_name_lbl.setStyleSheet("font-size: 17px; font-weight: 800; color: #F8FAFC;")
+        self._level_badge = QLabel("Lv.1")
+        self._level_badge.setFixedHeight(20)
+        self._level_badge.setAlignment(Qt.AlignCenter)
+        self._level_badge.setStyleSheet(
+            "background-color: rgba(56,189,248,0.18); border: 1px solid #38BDF8; "
+            "border-radius: 10px; color: #38BDF8; font-size: 10px; font-weight: 800; padding: 0px 8px;"
+        )
+        name_row.addWidget(self._prof_name_lbl)
+        name_row.addWidget(self._level_badge)
+        name_row.addStretch()
         self._prof_email_lbl = QLabel("")
         self._prof_email_lbl.setStyleSheet("font-size: 12px; color: #94A3B8;")
         self._prof_sync_badge = QLabel("● Đã đồng bộ")
         self._prof_sync_badge.setStyleSheet("font-size: 11px; font-weight: 700; color: #34D399;")
-        meta_col.addWidget(self._prof_name_lbl)
+        meta_col.addLayout(name_row)
         meta_col.addWidget(self._prof_email_lbl)
         meta_col.addWidget(self._prof_sync_badge)
         hero_row.addLayout(meta_col, 1)
+
+        self._btn_upload_avatar = QPushButton("Đổi ảnh")
+        self._btn_upload_avatar.setObjectName("SecondaryButton")
+        self._btn_upload_avatar.setCursor(Qt.PointingHandCursor)
+        self._btn_upload_avatar.setFixedHeight(30)
+        self._btn_upload_avatar.setStyleSheet("padding: 3px 10px; font-size: 11px;")
+        self._btn_upload_avatar.setToolTip("Tải ảnh đại diện (tự nén 128×128 JPEG ~10 KB lên Supabase Storage)")
+        self._btn_upload_avatar.clicked.connect(self._on_pick_avatar_file)
+        hero_row.addWidget(self._btn_upload_avatar, 0, Qt.AlignVCenter)
         hl.addLayout(hero_row)
         lay.addWidget(hero_card)
 
@@ -482,10 +548,15 @@ class AccountDialog(QDialog):
         lay.addWidget(prof_card)
 
         # Cloud Library Sync Card
-        sync_card, sl = self._card("ĐỒNG BỘ THƯ VIỆN")
+        sync_card, sl = self._card("ĐỒNG BỘ THƯ VIỆN & THIẾT BỊ")
         self._lib_counts_lbl = QLabel("")
         self._lib_counts_lbl.setStyleSheet("font-size: 12px; color: #CBD5E1; font-weight: 600;")
         sl.addWidget(self._lib_counts_lbl)
+
+        self._devices_lbl = QLabel("Thiết bị đồng bộ: Chưa có dữ liệu thiết bị.")
+        self._devices_lbl.setWordWrap(True)
+        self._devices_lbl.setStyleSheet("font-size: 11px; color: #94A3B8;")
+        sl.addWidget(self._devices_lbl)
 
         self._chk_auto_sync = QCheckBox("Tự động đồng bộ khi thay đổi thư viện hoặc chơi xong")
         self._chk_auto_sync.setChecked(bool(self.db.get_setting("account_auto_sync", True)))
@@ -600,6 +671,14 @@ class AccountDialog(QDialog):
             )
 
     def _sync_avatar_circle(self, display_name: str) -> None:
+        local_av = str(self.db.get_setting("account_avatar_local", "") or "").strip()
+        pm = _make_round_photo(local_av, 54)
+        if pm is not None:
+            self._avatar_circle.setPixmap(pm)
+            self._avatar_circle.setText("")
+            self._avatar_circle.setStyleSheet("background: transparent; border-radius: 27px;")
+            return
+        self._avatar_circle.clear()
         initial = (display_name.strip()[:1] or "N").upper()
         fg = _avatar_text_color(self._selected_color)
         self._avatar_circle.setText(initial)
@@ -607,6 +686,21 @@ class AccountDialog(QDialog):
             f"background-color: {self._selected_color}; color: {fg}; "
             "font-size: 22px; font-weight: 800; border-radius: 27px;"
         )
+
+    def _update_devices_label(self, devices: list) -> None:
+        if not devices:
+            self._devices_lbl.setText("Thiết bị đồng bộ: Chưa có thiết bị nào được ghi nhận.")
+            return
+        parts = []
+        for d in devices[:3]:
+            if not isinstance(d, dict):
+                continue
+            dname = str(d.get("device_name") or "PC")
+            dver = str(d.get("app_version") or "").strip()
+            parts.append(f"{dname} (v{dver})" if dver else dname)
+        if parts:
+            extra = f" +{len(devices) - 3}" if len(devices) > 3 else ""
+            self._devices_lbl.setText("Thiết bị đồng bộ: " + "  •  ".join(parts) + extra)
 
     def _refresh_view(self) -> None:
         sess = load_session_from_db(self.db)
@@ -627,9 +721,14 @@ class AccountDialog(QDialog):
         self._sync_color_swatches()
         self._sync_avatar_circle(prof.display_name)
 
-        g_cnt = len(self.db.list_games(include_hidden=True))
+        all_games = self.db.list_games(include_hidden=True)
+        g_cnt = len(all_games)
         f_cnt = len(self.db.list_folders())
         s_cnt = len(self.db.list_all_play_sessions(limit=500))
+        total_sec = sum(max(0, int(g.total_playtime_seconds or 0)) for g in all_games)
+        lv, pct = compute_gamer_level(total_sec)
+        self._level_badge.setText(f"Lv.{lv}")
+        self._level_badge.setToolTip(f"Tổng thời gian chơi: {total_sec / 3600:.1f} giờ • Tiến độ lên cấp: {pct}%")
         self._lib_counts_lbl.setText(f"Thư viện hiện tại: {g_cnt} game  •  {f_cnt} thư mục  •  {s_cnt} phiên chơi")
         self._stack.setCurrentIndex(1)
 
@@ -639,6 +738,7 @@ class AccountDialog(QDialog):
             self._tab_register,
             self._btn_auth_submit,
             self._btn_forgot,
+            self._btn_upload_avatar,
             self._btn_save_profile,
             self._btn_sync_now,
             self._btn_change_pw,
@@ -700,6 +800,22 @@ class AccountDialog(QDialog):
             email=email,
         )
 
+    def _on_pick_avatar_file(self) -> None:
+        fp, _ = QFileDialog.getOpenFileName(
+            self,
+            "Chọn ảnh đại diện",
+            "",
+            "Ảnh (*.png *.jpg *.jpeg *.webp)",
+        )
+        if not fp:
+            return
+        self._start_worker(
+            "upload_avatar",
+            self._prof_status_lbl,
+            "Đang nén & tải ảnh đại diện...",
+            image_path=fp,
+        )
+
     def _on_save_profile(self) -> None:
         disp = self._edit_display_name.text().strip()
         bio = self._edit_bio.text().strip()
@@ -739,6 +855,10 @@ class AccountDialog(QDialog):
 
     def _on_worker_done(self, action: str, ok: bool, msg: str, payload) -> None:
         self._set_busy(False)
+        if action == "load_devices":
+            if ok and isinstance(payload, list):
+                self._update_devices_label(payload)
+            return
         if action in ("signin", "signup", "reset"):
             self._set_banner(self._auth_status_lbl, msg, "success" if ok else "error")
             if ok and action == "signin":
@@ -769,16 +889,19 @@ class AccountDialog(QDialog):
             self._set_banner(self._prof_status_lbl, msg, "success" if ok else "error")
             if ok:
                 self._refresh_view()
-                if action == "update_profile":
+                if action in ("update_profile", "upload_avatar"):
                     self.account_changed.emit()
                 elif action == "sync":
                     self.account_changed.emit()
-                    if isinstance(payload, dict) and (
-                        payload.get("pulled_games", 0) > 0
-                        or payload.get("pulled_folders", 0) > 0
-                        or payload.get("merged_games", 0) > 0
-                    ):
-                        self.library_changed.emit()
+                    if isinstance(payload, dict):
+                        if isinstance(payload.get("devices"), list):
+                            self._update_devices_label(payload["devices"])
+                        if (
+                            payload.get("pulled_games", 0) > 0
+                            or payload.get("pulled_folders", 0) > 0
+                            or payload.get("merged_games", 0) > 0
+                        ):
+                            self.library_changed.emit()
 
     def _stop_worker(self) -> None:
         if self._worker is not None and self._worker.isRunning():

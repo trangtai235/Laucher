@@ -224,11 +224,12 @@ class TestV020Accounts(unittest.TestCase):
             _fake_resp(200, cloud_folders),
             _fake_resp(200, cloud_games),
             _fake_resp(200, cloud_sessions),
+            _fake_resp(200, []),
         ]
         mock_post.return_value = _fake_resp(201, {})
 
         client = SupabaseSyncClient("https://abcd1234.supabase.co", "sb_publishable_test")
-        ok, msg, stats = client.sync_library(self.db, app_version="0.2.0")
+        ok, msg, stats = client.sync_library(self.db, app_version="0.3.0")
         self.assertTrue(ok, msg)
         self.assertEqual(stats["pulled_folders"], 1)
         self.assertEqual(stats["pulled_games"], 1)
@@ -255,6 +256,7 @@ class TestV020Accounts(unittest.TestCase):
         self.assertTrue(any("user_folders?on_conflict=user_id,name" in u for u in posted_urls))
         self.assertTrue(any("user_games?on_conflict=user_id,game_key" in u for u in posted_urls))
         self.assertTrue(any("user_play_sessions?on_conflict=user_id,game_key,started_at" in u for u in posted_urls))
+        self.assertTrue(any("user_devices?on_conflict=user_id,device_id" in u for u in posted_urls))
         self.assertTrue(any("profiles?on_conflict=id" in u for u in posted_urls))
         for c in mock_post.call_args_list:
             self.assertEqual(c.kwargs["headers"]["Authorization"], "Bearer tok_valid")

@@ -47,18 +47,18 @@ class _LauncherPill(QPushButton):
         super().__init__(parent)
         self.app = app
         self.setCursor(QCursor(Qt.PointingHandCursor))
-        self.setFixedHeight(34)
+        self.setFixedHeight(30)
         self.setContextMenuPolicy(Qt.CustomContextMenu)
         self.customContextMenuRequested.connect(self._on_ctx)
         self.setToolTip(f"Mở {app.name}\nNhấp phải để sửa / bỏ ghim")
 
         row = QHBoxLayout(self)
-        row.setContentsMargins(7, 0, 11, 0)
-        row.setSpacing(7)
+        row.setContentsMargins(6, 0, 9, 0)
+        row.setSpacing(6)
 
         icon_lbl = QLabel()
-        icon_lbl.setFixedSize(20, 20)
-        icon_lbl.setPixmap(_make_badge_icon(app, 20))
+        icon_lbl.setFixedSize(18, 18)
+        icon_lbl.setPixmap(_make_badge_icon(app, 18))
         icon_lbl.setAttribute(Qt.WA_TransparentForMouseEvents)
         icon_lbl.setStyleSheet("background: transparent;")
         row.addWidget(icon_lbl)
@@ -68,9 +68,9 @@ class _LauncherPill(QPushButton):
         self._lbl.setStyleSheet("background: transparent; color: #F1F5F9; font-size: 12px; font-weight: 600;")
         row.addWidget(self._lbl)
 
-        # Ensure button width accommodates child layout with generous padding (prevents right-edge clipping)
+        # Ensure button width accommodates child layout without cutting names on 1320px laptops
         fm = self.fontMetrics()
-        self.setMinimumWidth(fm.horizontalAdvance(app.name) + 58)
+        self.setMinimumWidth(fm.horizontalAdvance(app.name) + 40)
         self.refresh_style()
 
     def refresh_style(self) -> None:
@@ -78,7 +78,7 @@ class _LauncherPill(QPushButton):
         ac = self.app.accent_color or theme["accent"]
         self.setStyleSheet(
             f"QPushButton {{ background-color: {theme['surface']}; border: 1px solid {theme['border']}; "
-            f"border-radius: 17px; padding: 0px; }}"
+            f"border-radius: 15px; padding: 0px; }}"
             f"QPushButton:hover {{ background-color: {theme['card_hover']}; border: 1.5px solid {ac}; }}"
         )
         self._lbl.setStyleSheet(
@@ -123,12 +123,12 @@ class LauncherDock(QWidget):
     def __init__(self, parent: Optional[QWidget] = None):
         super().__init__(parent)
         self.setObjectName("LauncherDock")
-        self.setFixedHeight(52)
+        self.setFixedHeight(46)
         self._pills: list[_LauncherPill] = []
 
         outer = QHBoxLayout(self)
-        outer.setContentsMargins(18, 0, 18, 0)
-        outer.setSpacing(10)
+        outer.setContentsMargins(14, 0, 14, 0)
+        outer.setSpacing(8)
 
         self._title = QLabel("TRÌNH KHỞI CHẠY")
         self._title.setStyleSheet("font-size: 10px; font-weight: 700; color: #7A88A8; letter-spacing: 0.7px;")
@@ -139,13 +139,13 @@ class LauncherDock(QWidget):
         self._scroll.setFrameShape(QFrame.NoFrame)
         self._scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self._scroll.setFixedHeight(42)
+        self._scroll.setFixedHeight(36)
         self._scroll.viewport().installEventFilter(self)
 
         self._host = QWidget()
         self._pills_layout = QHBoxLayout(self._host)
-        self._pills_layout.setContentsMargins(0, 4, 14, 4)
-        self._pills_layout.setSpacing(8)
+        self._pills_layout.setContentsMargins(0, 3, 10, 3)
+        self._pills_layout.setSpacing(6)
         self._scroll.setWidget(self._host)
         outer.addWidget(self._scroll, 1)
 

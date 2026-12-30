@@ -1,5 +1,7 @@
--- Nexus Game Launcher v0.2.0 — Normalized Backend Schema
--- Tables: profiles, user_folders, user_games, user_play_sessions
+-- Nexus Game Launcher v0.3.0 — Full Ecosystem Backend Schema
+-- Tables: profiles, user_folders, user_games, user_play_sessions,
+--         user_launchers, user_devices, game_artwork_catalog
+-- Storage: nexus-media (avatars <= 512 KB), nexus-saves (save ZIPs <= 10 MB)
 
 create or replace function public.set_nexus_updated_at()
 returns trigger
@@ -17,6 +19,7 @@ create table if not exists public.profiles (
   id uuid primary key references auth.users(id) on delete cascade,
   display_name text not null default '',
   avatar_color text not null default '#38BDF8',
+  avatar_path text not null default '',
   bio text not null default '',
   theme_name text not null default 'cyber_nebula',
   custom_theme_colors jsonb not null default '{}'::jsonb,
@@ -25,6 +28,8 @@ create table if not exists public.profiles (
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
+
+alter table public.profiles add column if not exists avatar_path text not null default '';
 
 create table if not exists public.user_folders (
   id bigint generated always as identity primary key,
@@ -80,6 +85,51 @@ create table if not exists public.user_play_sessions (
   unique (user_id, game_key, started_at)
 );
 
+create table if not exists public.user_launchers (
+  id bigint generated always as identity primary key,
+  user_id uuid not null references auth.users(id) on delete cascade,
+  launcher_key text not null,
+  name text not null,
+  category text not null default 'store',
+  launch_type text not null default 'exe',
+  executable_path text not null default '',
+  launch_args text not null default '',
+  accent_color text not null default '#38BDF8',
+  is_pinned boolean not null default true,
+  launch_count integer not null default 0 check (launch_count >= 0),
+  last_launched_at timestamptz,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  unique (user_id, launcher_key)
+);
+
+create table if not exists public.user_devices (
+  id bigint generated always as identity primary key,
+  user_id uuid not null references auth.users(id) on delete cascade,
+  device_id text not null,
+  device_name text not null default '',
+  os_info text not null default '',
+  app_version text not null default '',
+  games_count integer not null default 0 check (games_count >= 0),
+  total_playtime_seconds bigint not null default 0 check (total_playtime_seconds >= 0),
+  last_seen_at timestamptz not null default now(),
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  unique (user_id, device_id)
+);
+
+create table if not exists public.game_artwork_catalog (
+  game_key text primary key,
+  title text not null default '',
+  platform text not null default 'pc',
+  cover_url text not null default '' check (cover_url = '' or cover_url ~ '^https://'),
+  hero_url text not null default '' check (hero_url = '' or hero_url ~ '^https://'),
+  source text not null default '',
+  contributed_by uuid references auth.users(id) on delete set null,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
 -- Updated-at triggers
 drop trigger if exists trg_profiles_updated_at on public.profiles;
 create trigger trg_profiles_updated_at
@@ -96,15 +146,34 @@ create trigger trg_user_games_updated_at
 before update on public.user_games
 for each row execute function public.set_nexus_updated_at();
 
+drop trigger if exists trg_user_launchers_updated_at on public.user_launchers;
+create trigger trg_user_launchers_updated_at
+before update on public.user_launchers
+for each row execute function public.set_nexus_updated_at();
+
+drop trigger if exists trg_user_devices_updated_at on public.user_devices;
+create trigger trg_user_devices_updated_at
+before update on public.user_devices
+for each row execute function public.set_nexus_updated_at();
+
+drop trigger if exists trg_game_artwork_catalog_updated_at on public.game_artwork_catalog;
+create trigger trg_game_artwork_catalog_updated_at
+before update on public.game_artwork_catalog
+for each row execute function public.set_nexus_updated_at();
+
 -- Indexes for RLS and query performance
 create index if not exists idx_user_folders_user_id on public.user_folders (user_id);
 create index if not exists idx_user_games_user_id on public.user_games (user_id);
 create index if not exists idx_user_play_sessions_user_started on public.user_play_sessions (user_id, started_at desc);
+create index if not exists idx_user_launchers_user_id on public.user_launchers (user_id);
+create index if not exists idx_user_devices_user_seen on public.user_devices (user_id, last_seen_at desc);
+create index if not exists idx_game_artwork_catalog_contributor on public.game_artwork_catalog (contributed_by);
 
 -- Explicit least-privilege Data API grants
-revoke all on table public.profiles, public.user_folders, public.user_games, public.user_play_sessions from anon, public;
-grant usage on schema public to authenticated;
-grant select, insert, update, delete on table public.profiles, public.user_folders, public.user_games, public.user_play_sessions to authenticated;
+revoke all on table public.profiles, public.user_folders, public.user_games, public.user_play_sessions, public.user_launchers, public.user_devices, public.game_artwork_catalog from anon, public;
+grant usage on schema public to anon, authenticated;
+grant select on table public.game_artwork_catalog to anon;
+grant select, insert, update, delete on table public.profiles, public.user_folders, public.user_games, public.user_play_sessions, public.user_launchers, public.user_devices, public.game_artwork_catalog to authenticated;
 grant usage, select on all sequences in schema public to authenticated;
 
 -- Strict Row Level Security (cached auth.uid() via SELECT)
@@ -119,6 +188,15 @@ alter table public.user_games force row level security;
 
 alter table public.user_play_sessions enable row level security;
 alter table public.user_play_sessions force row level security;
+
+alter table public.user_launchers enable row level security;
+alter table public.user_launchers force row level security;
+
+alter table public.user_devices enable row level security;
+alter table public.user_devices force row level security;
+
+alter table public.game_artwork_catalog enable row level security;
+alter table public.game_artwork_catalog force row level security;
 
 -- Policies: public.profiles
 drop policy if exists "profiles_select_own" on public.profiles;
@@ -239,3 +317,193 @@ on public.user_play_sessions
 for delete
 to authenticated
 using ((select auth.uid()) = user_id);
+
+-- Policies: public.user_launchers
+drop policy if exists "user_launchers_select_own" on public.user_launchers;
+create policy "user_launchers_select_own"
+on public.user_launchers
+for select
+to authenticated
+using ((select auth.uid()) = user_id);
+
+drop policy if exists "user_launchers_insert_own" on public.user_launchers;
+create policy "user_launchers_insert_own"
+on public.user_launchers
+for insert
+to authenticated
+with check ((select auth.uid()) = user_id);
+
+drop policy if exists "user_launchers_update_own" on public.user_launchers;
+create policy "user_launchers_update_own"
+on public.user_launchers
+for update
+to authenticated
+using ((select auth.uid()) = user_id)
+with check ((select auth.uid()) = user_id);
+
+drop policy if exists "user_launchers_delete_own" on public.user_launchers;
+create policy "user_launchers_delete_own"
+on public.user_launchers
+for delete
+to authenticated
+using ((select auth.uid()) = user_id);
+
+-- Policies: public.user_devices
+drop policy if exists "user_devices_select_own" on public.user_devices;
+create policy "user_devices_select_own"
+on public.user_devices
+for select
+to authenticated
+using ((select auth.uid()) = user_id);
+
+drop policy if exists "user_devices_insert_own" on public.user_devices;
+create policy "user_devices_insert_own"
+on public.user_devices
+for insert
+to authenticated
+with check ((select auth.uid()) = user_id);
+
+drop policy if exists "user_devices_update_own" on public.user_devices;
+create policy "user_devices_update_own"
+on public.user_devices
+for update
+to authenticated
+using ((select auth.uid()) = user_id)
+with check ((select auth.uid()) = user_id);
+
+drop policy if exists "user_devices_delete_own" on public.user_devices;
+create policy "user_devices_delete_own"
+on public.user_devices
+for delete
+to authenticated
+using ((select auth.uid()) = user_id);
+
+-- Policies: public.game_artwork_catalog
+drop policy if exists "game_artwork_catalog_select_all" on public.game_artwork_catalog;
+create policy "game_artwork_catalog_select_all"
+on public.game_artwork_catalog
+for select
+to anon, authenticated
+using (true);
+
+drop policy if exists "game_artwork_catalog_insert_own" on public.game_artwork_catalog;
+create policy "game_artwork_catalog_insert_own"
+on public.game_artwork_catalog
+for insert
+to authenticated
+with check ((select auth.uid()) = contributed_by);
+
+drop policy if exists "game_artwork_catalog_update_own" on public.game_artwork_catalog;
+create policy "game_artwork_catalog_update_own"
+on public.game_artwork_catalog
+for update
+to authenticated
+using ((select auth.uid()) = contributed_by)
+with check ((select auth.uid()) = contributed_by);
+
+drop policy if exists "game_artwork_catalog_delete_own" on public.game_artwork_catalog;
+create policy "game_artwork_catalog_delete_own"
+on public.game_artwork_catalog
+for delete
+to authenticated
+using ((select auth.uid()) = contributed_by);
+
+-- Private Storage buckets
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values
+  ('nexus-media', 'nexus-media', false, 524288, array['image/jpeg', 'image/png', 'image/webp']),
+  ('nexus-saves', 'nexus-saves', false, 10485760, array['application/zip', 'application/octet-stream'])
+on conflict (id) do update set
+  public = excluded.public,
+  file_size_limit = excluded.file_size_limit,
+  allowed_mime_types = excluded.allowed_mime_types;
+
+-- Storage RLS: nexus-media (per-user folder)
+drop policy if exists "nexus_media_select_own" on storage.objects;
+create policy "nexus_media_select_own"
+on storage.objects
+for select
+to authenticated
+using (
+  bucket_id = 'nexus-media'
+  and (storage.foldername(name))[1] = (select auth.uid()::text)
+);
+
+drop policy if exists "nexus_media_insert_own" on storage.objects;
+create policy "nexus_media_insert_own"
+on storage.objects
+for insert
+to authenticated
+with check (
+  bucket_id = 'nexus-media'
+  and (storage.foldername(name))[1] = (select auth.uid()::text)
+);
+
+drop policy if exists "nexus_media_update_own" on storage.objects;
+create policy "nexus_media_update_own"
+on storage.objects
+for update
+to authenticated
+using (
+  bucket_id = 'nexus-media'
+  and (storage.foldername(name))[1] = (select auth.uid()::text)
+)
+with check (
+  bucket_id = 'nexus-media'
+  and (storage.foldername(name))[1] = (select auth.uid()::text)
+);
+
+drop policy if exists "nexus_media_delete_own" on storage.objects;
+create policy "nexus_media_delete_own"
+on storage.objects
+for delete
+to authenticated
+using (
+  bucket_id = 'nexus-media'
+  and (storage.foldername(name))[1] = (select auth.uid()::text)
+);
+
+-- Storage RLS: nexus-saves (per-user folder)
+drop policy if exists "nexus_saves_select_own" on storage.objects;
+create policy "nexus_saves_select_own"
+on storage.objects
+for select
+to authenticated
+using (
+  bucket_id = 'nexus-saves'
+  and (storage.foldername(name))[1] = (select auth.uid()::text)
+);
+
+drop policy if exists "nexus_saves_insert_own" on storage.objects;
+create policy "nexus_saves_insert_own"
+on storage.objects
+for insert
+to authenticated
+with check (
+  bucket_id = 'nexus-saves'
+  and (storage.foldername(name))[1] = (select auth.uid()::text)
+);
+
+drop policy if exists "nexus_saves_update_own" on storage.objects;
+create policy "nexus_saves_update_own"
+on storage.objects
+for update
+to authenticated
+using (
+  bucket_id = 'nexus-saves'
+  and (storage.foldername(name))[1] = (select auth.uid()::text)
+)
+with check (
+  bucket_id = 'nexus-saves'
+  and (storage.foldername(name))[1] = (select auth.uid()::text)
+);
+
+drop policy if exists "nexus_saves_delete_own" on storage.objects;
+create policy "nexus_saves_delete_own"
+on storage.objects
+for delete
+to authenticated
+using (
+  bucket_id = 'nexus-saves'
+  and (storage.foldername(name))[1] = (select auth.uid()::text)
+);

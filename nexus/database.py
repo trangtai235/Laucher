@@ -14,6 +14,8 @@ _SENSITIVE_SETTING_KEYS = {
     "supabase_expires_at",
     "supabase_key",
     "supabase_url",
+    "device_id",
+    "supabase_sync_hash",
 }
 
 
@@ -24,6 +26,7 @@ class GameDatabase:
         self._conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA journal_mode=WAL;")
+        self._conn.execute("PRAGMA synchronous=NORMAL;")
         self._conn.execute("PRAGMA foreign_keys=ON;")
         self._conn.execute("PRAGMA cache_size=-2000;")
         self._conn.execute("PRAGMA mmap_size=0;")
@@ -117,6 +120,7 @@ class GameDatabase:
                 CREATE INDEX IF NOT EXISTS idx_games_platform ON games(platform);
                 CREATE INDEX IF NOT EXISTS idx_games_exe ON games(executable_path);
                 CREATE INDEX IF NOT EXISTS idx_sessions_game ON play_sessions(game_id);
+                CREATE INDEX IF NOT EXISTS idx_sessions_started ON play_sessions(started_at DESC);
                 CREATE INDEX IF NOT EXISTS idx_launchers_exe ON launchers(executable_path);
                 CREATE INDEX IF NOT EXISTS idx_game_folders_folder ON game_folders(folder_id);
                 CREATE INDEX IF NOT EXISTS idx_game_folders_game ON game_folders(game_id);

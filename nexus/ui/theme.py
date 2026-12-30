@@ -836,8 +836,9 @@ def get_stylesheet(theme_name: Optional[str] = None) -> str:
     QToolTip {{
         background-color: {p["card"]};
         color: {p["text_primary"]};
-        border: 1px solid {p["accent"]};
-        border-radius: 6px;
-        padding: 5px 8px;
+        border: 1px solid {p["border_strong"]};
+        border-radius: 7px;
+        padding: 5px 9px;
+        font-size: 12px;
     }}
     """
