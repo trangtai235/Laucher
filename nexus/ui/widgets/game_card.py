@@ -17,8 +17,8 @@ from PyQt5.QtGui import (
 from PyQt5.QtWidgets import QWidget
 
 from ...config import CARD_SIZES, get_platform_info
-from ...icon_extractor import load_safe_pixmap
 from ...models import Game
+from ...pixmap_cache import get_pixmap_cache
 from ...utils import format_elapsed_clock, format_playtime, normalize_search_text
 from ..theme import get_current_theme
 
@@ -33,7 +33,6 @@ _GRADIENT_PALETTES = [
     ("#49295B", "#180D20", "#E879F9"),
 ]
 
-# Bespoke luxury palettes & crisp monograms for iconic non-Steam games when no cover is downloaded yet
 _KNOWN_BRAND_STYLES = {
     "lien minh huyen thoai": (("#0F3B5E", "#071728", "#C8AA6E"), "LoL"),
     "league of legends": (("#0F3B5E", "#071728", "#C8AA6E"), "LoL"),
@@ -56,7 +55,7 @@ def _make_px_font(px: int, bold: bool = False) -> QFont:
     return f
 
 
-def _match_brand_style(title: str) -> Optional[tuple[tuple[str, str, str], str]]:
+def match_brand_style(title: str) -> Optional[tuple[tuple[str, str, str], str]]:
     norm = normalize_search_text(title)
     for key, style in _KNOWN_BRAND_STYLES.items():
         if key in norm:
@@ -65,7 +64,7 @@ def _match_brand_style(title: str) -> Optional[tuple[tuple[str, str, str], str]]
 
 
 def deterministic_palette(title: str) -> tuple[str, str, str]:
-    brand = _match_brand_style(title)
+    brand = match_brand_style(title)
     if brand:
         return brand[0]
     h = int(hashlib.md5((title or "game").encode("utf-8", errors="ignore")).hexdigest()[:6], 16)
@@ -73,7 +72,7 @@ def deterministic_palette(title: str) -> tuple[str, str, str]:
 
 
 def _initials(title: str) -> str:
-    brand = _match_brand_style(title)
+    brand = match_brand_style(title)
     if brand:
         return brand[1]
     words = [w for w in (title or "G").split() if w and w[0].isalnum()]
@@ -128,6 +127,263 @@ def _aspect_fill_rect(img_w: int, img_h: int, target_w: int, target_h: int) -> Q
     return QRect(0, y, img_w, new_h)
 
 
+def should_skip_generic_riot_icon(game: Game) -> bool:
+    brand = match_brand_style(game.title)
+    return bool(
+        brand
+        and game.platform == "riot"
+        and "RiotClientServices" in (game.executable_path or "")
+        and (not game.icon_path or "aba7596aa4df1675" in game.icon_path)
+    )
+
+
+def card_fav_rect(card_rect: QRectF) -> QRectF:
+    return QRectF(card_rect.right() - 36, card_rect.top() + 9, 27, 27)
+
+
+def card_quick_play_rect(card_rect: QRectF) -> QRectF:
+    return QRectF(card_rect.right() - 39, card_rect.bottom() - 40, 29, 29)
+
+
+def card_hover_play_rect(card_rect: QRectF) -> QRectF:
+    w, h = card_rect.width(), card_rect.height()
+    bw, bh = min(122, w - 34), 38
+    bx = card_rect.left() + (w - bw) / 2
+    by = card_rect.top() + (h - 62) / 2 - bh / 2 + 12
+    return QRectF(bx, by, bw, bh)
+
+
+def paint_game_card_to_painter(
+    painter: QPainter,
+    card_rect: QRectF,
+    game: Game,
+    size_key: str = "medium",
+    selected: bool = False,
+    hovered: bool = False,
+    running: bool = False,
+    elapsed_seconds: int = 0,
+    cover_pm: Optional[QPixmap] = None,
+    icon_pm: Optional[QPixmap] = None,
+) -> None:
+    """Shared DPI-proof renderer used by both GameCard widget and VirtualGameGridView delegate."""
+    theme = get_current_theme()
+    accent_hex = theme["accent"]
+    play_hex = theme["play"]
+
+    x0, y0 = card_rect.left(), card_rect.top()
+    w, h = card_rect.width(), card_rect.height()
+    inner = card_rect.adjusted(1.5, 1.5, -1.5, -1.5)
+    radius = 14.0
+
+    painter.save()
+    painter.setRenderHint(QPainter.Antialiasing, True)
+    painter.setRenderHint(QPainter.SmoothPixmapTransform, True)
+
+    clip = QPainterPath()
+    clip.addRoundedRect(inner, radius, radius)
+    painter.save()
+    painter.setClipPath(clip)
+
+    # Cover / Smart Aspect-Ratio Showcase / Bespoke Brand Fallback
+    if cover_pm is not None:
+        ratio = cover_pm.width() / max(1, cover_pm.height())
+        if ratio > 1.18:
+            bg_src = _aspect_fill_rect(cover_pm.width(), cover_pm.height(), int(w), int(h))
+            painter.drawPixmap(inner, cover_pm, QRectF(bg_src))
+            dim = QColor(theme["bg"])
+            dim.setAlpha(205)
+            painter.fillRect(inner, dim)
+
+            c1, _, _ = deterministic_palette(game.title)
+            tint = QLinearGradient(x0, y0, x0 + w, y0 + h)
+            tc1 = QColor(c1)
+            tc1.setAlpha(105)
+            tc2 = QColor(theme["bg"])
+            tc2.setAlpha(160)
+            tint.setColorAt(0.0, tc1)
+            tint.setColorAt(1.0, tc2)
+            painter.fillRect(inner, tint)
+
+            inner_w = w - 18
+            inner_h = min(int(inner_w / ratio), int(h * 0.48))
+            draw_w = inner_h * ratio
+            if draw_w > inner_w:
+                draw_w = inner_w
+                inner_h = int(draw_w / ratio)
+            bx = x0 + (w - draw_w) / 2
+            by = y0 + max(42, (h - 78 - inner_h) / 2 + 22)
+            banner_rect = QRectF(bx, by, draw_w, inner_h)
+
+            bclip = QPainterPath()
+            bclip.addRoundedRect(banner_rect, 9, 9)
+            painter.save()
+            painter.setClipPath(bclip)
+            painter.drawPixmap(banner_rect, cover_pm, QRectF(0, 0, cover_pm.width(), cover_pm.height()))
+            painter.restore()
+            painter.setPen(QPen(QColor(255, 255, 255, 42), 1.0))
+            painter.setBrush(Qt.NoBrush)
+            painter.drawRoundedRect(banner_rect, 9, 9)
+        else:
+            src = _aspect_fill_rect(cover_pm.width(), cover_pm.height(), int(w), int(h))
+            painter.drawPixmap(inner, cover_pm, QRectF(src))
+    else:
+        c1, c2, c_acc = deterministic_palette(game.title)
+        grad = QLinearGradient(x0, y0, x0 + w, y0 + h)
+        grad.setColorAt(0.0, QColor(c1))
+        grad.setColorAt(1.0, QColor(c2))
+        painter.fillRect(inner, grad)
+
+        rad = QRadialGradient(x0 + w * 0.5, y0 + h * 0.36, w * 0.62)
+        ac = QColor(c_acc)
+        ac.setAlpha(82)
+        rad.setColorAt(0.0, ac)
+        rad.setColorAt(1.0, QColor(0, 0, 0, 0))
+        painter.fillRect(inner, rad)
+
+        cx, cy = x0 + w * 0.5, y0 + h * 0.36
+        r_ped = min(w * 0.28, 50)
+        border_c = QColor(c_acc)
+        border_c.setAlpha(115)
+        painter.setPen(QPen(border_c, 1.6))
+        painter.setBrush(QColor(9, 12, 22, 125))
+        painter.drawEllipse(QRectF(cx - r_ped, cy - r_ped, r_ped * 2, r_ped * 2))
+
+        if icon_pm is not None:
+            icon_sz = int(min(r_ped * 1.42, 68))
+            scaled = icon_pm.scaled(icon_sz, icon_sz, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+            painter.drawPixmap(int(cx - scaled.width() / 2), int(cy - scaled.height() / 2), scaled)
+        else:
+            mono = _initials(game.title)
+            mono_px = 26 if len(mono) >= 3 else 30
+            if size_key == "small":
+                mono_px -= 4
+            painter.setFont(_make_px_font(mono_px, bold=True))
+            painter.setPen(QColor("#F8FAFC"))
+            painter.drawText(
+                QRectF(cx - r_ped, cy - r_ped, r_ped * 2, r_ped * 2),
+                Qt.AlignCenter,
+                mono,
+            )
+
+    # Rich tall bottom scrim
+    scrim = QLinearGradient(0, y0 + h * 0.42, 0, y0 + h)
+    scrim.setColorAt(0.0, QColor(7, 10, 18, 0))
+    scrim.setColorAt(0.55, QColor(7, 10, 18, 210))
+    scrim.setColorAt(0.80, QColor(7, 10, 18, 242))
+    scrim.setColorAt(1.0, QColor(7, 10, 18, 252))
+    painter.fillRect(QRectF(x0, y0 + h * 0.42, w, h * 0.58), scrim)
+
+    # Hover veil + centered PLAY pill
+    if hovered:
+        painter.fillRect(inner, QColor(7, 10, 18, 118))
+        btn_rect = card_hover_play_rect(card_rect)
+        btn_color = QColor("#EF4444") if running else QColor(play_hex)
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(btn_color)
+        painter.drawRoundedRect(btn_rect, 19, 19)
+        painter.setFont(_make_px_font(13, bold=True))
+        painter.setPen(QColor("#FFFFFF"))
+        btn_text = f"● {format_elapsed_clock(elapsed_seconds)}" if running else "▶  CHƠI"
+        painter.drawText(btn_rect, Qt.AlignCenter, btn_text)
+
+    # Platform pill (top-left)
+    pinfo = get_platform_info(game.platform)
+    badge_text = pinfo["short_label"]
+    badge_font = _make_px_font(10, bold=True)
+    painter.setFont(badge_font)
+    fm_b = QFontMetrics(badge_font)
+    bw = fm_b.horizontalAdvance(badge_text) + 14
+    badge_rect = QRectF(x0 + 9, y0 + 9, bw, 21)
+    painter.setPen(Qt.NoPen)
+    painter.setBrush(QColor(9, 12, 22, 220))
+    painter.drawRoundedRect(badge_rect, 6, 6)
+    painter.setPen(QPen(QColor(pinfo["color"]), 1))
+    painter.setBrush(Qt.NoBrush)
+    painter.drawRoundedRect(badge_rect, 6, 6)
+    painter.setPen(QColor(pinfo["color"]))
+    painter.drawText(badge_rect, Qt.AlignCenter, badge_text)
+
+    # Running pill
+    if running and not hovered:
+        rr = QRectF(x0 + 9, y0 + 34, 82, 20)
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(QColor(16, 185, 129, 238))
+        painter.drawRoundedRect(rr, 6, 6)
+        painter.setFont(_make_px_font(10, bold=True))
+        painter.setPen(QColor("#FFFFFF"))
+        painter.drawText(rr, Qt.AlignCenter, f"● {format_elapsed_clock(elapsed_seconds)}")
+
+    # Favorite star button (top-right)
+    if game.is_favorite or hovered:
+        fr = card_fav_rect(card_rect)
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(QColor(9, 12, 22, 210))
+        painter.drawEllipse(fr)
+        painter.setFont(_make_px_font(15, bold=True))
+        painter.setPen(QColor("#F59E0B") if game.is_favorite else QColor("#CBD5E1"))
+        painter.drawText(fr, Qt.AlignCenter, "★" if game.is_favorite else "☆")
+
+    # Deterministic DPI-proof title (1-2 individual lines)
+    text_w = w - 52
+    title_px = 12 if size_key == "small" else 13
+    title_font = _make_px_font(title_px, bold=True)
+    painter.setFont(title_font)
+    tfm = QFontMetrics(title_font)
+    lines = _wrap_two_lines(game.title, tfm, int(text_w))
+    line_h = tfm.height() + 1
+
+    sub_bottom_y = y0 + h - 24
+    first_line_top = sub_bottom_y - 3 - len(lines) * line_h
+    painter.setPen(QColor("#F8FAFC"))
+    for idx, line in enumerate(lines):
+        ly = first_line_top + idx * line_h
+        painter.drawText(QRectF(x0 + 11, ly, text_w, line_h + 2), Qt.AlignLeft | Qt.AlignVCenter, line)
+
+    # Subtitle
+    painter.setFont(_make_px_font(11, bold=False))
+    painter.setPen(QColor("#34D399") if running else QColor("#A8B3CF"))
+    sub_text = (
+        f"Đang chạy • {format_elapsed_clock(elapsed_seconds)}"
+        if running
+        else format_playtime(game.total_playtime_seconds)
+    )
+    painter.drawText(QRectF(x0 + 11, y0 + h - 23, text_w, 16), Qt.AlignLeft | Qt.AlignVCenter, sub_text)
+
+    # Persistent quick-play button
+    qp = card_quick_play_rect(card_rect)
+    qp_color = QColor("#EF4444") if running else QColor(play_hex)
+    if not hovered:
+        qp_color.setAlpha(232)
+    painter.setPen(Qt.NoPen)
+    painter.setBrush(qp_color)
+    painter.drawEllipse(qp)
+    painter.setFont(_make_px_font(12, bold=True))
+    painter.setPen(QColor("#FFFFFF"))
+    painter.drawText(
+        qp.adjusted(1 if not running else 0, 0, 0, 0),
+        Qt.AlignCenter,
+        "■" if running else "▶",
+    )
+
+    painter.restore()
+
+    # Luminous border
+    if running:
+        pen = QPen(QColor(play_hex), 2.4)
+    elif selected:
+        pen = QPen(QColor(accent_hex), 2.4)
+    elif hovered:
+        hc = QColor(accent_hex)
+        hc.setAlpha(185)
+        pen = QPen(hc, 1.8)
+    else:
+        pen = QPen(QColor(theme["border"]), 1.1)
+    painter.setPen(pen)
+    painter.setBrush(Qt.NoBrush)
+    painter.drawRoundedRect(inner, radius, radius)
+    painter.restore()
+
+
 class GameCard(QWidget):
     clicked = pyqtSignal(int)
     launch_requested = pyqtSignal(int)
@@ -167,18 +423,12 @@ class GameCard(QWidget):
         return QSize(w, h)
 
     def _load_images(self) -> None:
-        self._cover_pm = load_safe_pixmap(self.game.cover_path)
+        w, h = CARD_SIZES[self._size_key]
+        cache = get_pixmap_cache()
+        self._cover_pm = cache.get_sync(self.game.cover_path, w, h)
         self._icon_pm = None
-        if self._cover_pm is None:
-            # For Riot games whose icon is still the generic RiotClientServices fist, prefer bespoke brand monogram!
-            brand = _match_brand_style(self.game.title)
-            if brand and self.game.platform == "riot" and (
-                "RiotClientServices" in (self.game.executable_path or "")
-                and (not self.game.icon_path or "aba7596aa4df1675" in self.game.icon_path)
-            ):
-                self._icon_pm = None
-            else:
-                self._icon_pm = load_safe_pixmap(self.game.icon_path)
+        if self._cover_pm is None and not should_skip_generic_riot_icon(self.game):
+            self._icon_pm = cache.get_sync(self.game.icon_path, 96, 96)
 
     def update_game(self, game: Game) -> None:
         old_cover = self.game.cover_path
@@ -199,18 +449,6 @@ class GameCard(QWidget):
         self._elapsed = elapsed_seconds
         self.update()
 
-    def _fav_rect(self) -> QRectF:
-        return QRectF(self.width() - 36, 9, 27, 27)
-
-    def _quick_play_rect(self) -> QRectF:
-        return QRectF(self.width() - 39, self.height() - 40, 29, 29)
-
-    def _play_btn_rect(self) -> QRectF:
-        bw, bh = min(122, self.width() - 34), 38
-        bx = (self.width() - bw) / 2
-        by = (self.height() - 62) / 2 - bh / 2 + 12
-        return QRectF(bx, by, bw, bh)
-
     def enterEvent(self, event):
         self._hovered = True
         self.update()
@@ -224,13 +462,14 @@ class GameCard(QWidget):
     def mousePressEvent(self, event):
         if event.button() == Qt.LeftButton and self.game.id is not None:
             pos = event.pos()
-            if self._fav_rect().contains(pos):
+            rect_f = QRectF(0, 0, self.width(), self.height())
+            if card_fav_rect(rect_f).contains(pos):
                 self.favorite_toggled.emit(self.game.id)
                 return
-            if self._quick_play_rect().contains(pos):
+            if card_quick_play_rect(rect_f).contains(pos):
                 self.launch_requested.emit(self.game.id)
                 return
-            if self._hovered and self._play_btn_rect().contains(pos):
+            if self._hovered and card_hover_play_rect(rect_f).contains(pos):
                 self.launch_requested.emit(self.game.id)
                 return
             self.clicked.emit(self.game.id)
@@ -246,225 +485,16 @@ class GameCard(QWidget):
             self.context_menu_requested.emit(self.game.id, self.mapToGlobal(pos))
 
     def paintEvent(self, event):
-        theme = get_current_theme()
-        accent_hex = theme["accent"]
-        play_hex = theme["play"]
-
         painter = QPainter(self)
-        painter.setRenderHint(QPainter.Antialiasing, True)
-        painter.setRenderHint(QPainter.SmoothPixmapTransform, True)
-
-        w, h = self.width(), self.height()
-        rect = QRectF(1.5, 1.5, w - 3, h - 3)
-        radius = 14.0
-
-        clip = QPainterPath()
-        clip.addRoundedRect(rect, radius, radius)
-        painter.save()
-        painter.setClipPath(clip)
-
-        # Cover / Smart Aspect-Ratio Showcase / Bespoke Brand Fallback
-        if self._cover_pm is not None:
-            pm = self._cover_pm
-            ratio = pm.width() / max(1, pm.height())
-            if ratio > 1.18:
-                bg_src = _aspect_fill_rect(pm.width(), pm.height(), w, h)
-                painter.drawPixmap(rect, pm, QRectF(bg_src))
-                dim = QColor(theme["bg"])
-                dim.setAlpha(205)
-                painter.fillRect(rect, dim)
-
-                c1, _, _ = deterministic_palette(self.game.title)
-                tint = QLinearGradient(0, 0, w, h)
-                tc1 = QColor(c1)
-                tc1.setAlpha(105)
-                tc2 = QColor(theme["bg"])
-                tc2.setAlpha(160)
-                tint.setColorAt(0.0, tc1)
-                tint.setColorAt(1.0, tc2)
-                painter.fillRect(rect, tint)
-
-                inner_w = w - 18
-                inner_h = min(int(inner_w / ratio), int(h * 0.48))
-                draw_w = inner_h * ratio
-                if draw_w > inner_w:
-                    draw_w = inner_w
-                    inner_h = int(draw_w / ratio)
-                bx = (w - draw_w) / 2
-                by = max(42, (h - 78 - inner_h) / 2 + 22)
-                banner_rect = QRectF(bx, by, draw_w, inner_h)
-
-                bclip = QPainterPath()
-                bclip.addRoundedRect(banner_rect, 9, 9)
-                painter.save()
-                painter.setClipPath(bclip)
-                painter.drawPixmap(banner_rect, pm, QRectF(0, 0, pm.width(), pm.height()))
-                painter.restore()
-                painter.setPen(QPen(QColor(255, 255, 255, 42), 1.0))
-                painter.setBrush(Qt.NoBrush)
-                painter.drawRoundedRect(banner_rect, 9, 9)
-            else:
-                src = _aspect_fill_rect(pm.width(), pm.height(), w, h)
-                painter.drawPixmap(rect, pm, QRectF(src))
-        else:
-            c1, c2, c_acc = deterministic_palette(self.game.title)
-            grad = QLinearGradient(0, 0, w, h)
-            grad.setColorAt(0.0, QColor(c1))
-            grad.setColorAt(1.0, QColor(c2))
-            painter.fillRect(rect, grad)
-
-            rad = QRadialGradient(w * 0.5, h * 0.36, w * 0.62)
-            ac = QColor(c_acc)
-            ac.setAlpha(82)
-            rad.setColorAt(0.0, ac)
-            rad.setColorAt(1.0, QColor(0, 0, 0, 0))
-            painter.fillRect(rect, rad)
-
-            cx, cy = w * 0.5, h * 0.36
-            r_ped = min(w * 0.28, 50)
-            border_c = QColor(c_acc)
-            border_c.setAlpha(115)
-            painter.setPen(QPen(border_c, 1.6))
-            painter.setBrush(QColor(9, 12, 22, 125))
-            painter.drawEllipse(QRectF(cx - r_ped, cy - r_ped, r_ped * 2, r_ped * 2))
-
-            if self._icon_pm is not None:
-                icon_sz = int(min(r_ped * 1.42, 68))
-                scaled = self._icon_pm.scaled(
-                    icon_sz, icon_sz, Qt.KeepAspectRatio, Qt.SmoothTransformation
-                )
-                painter.drawPixmap(
-                    int(cx - scaled.width() / 2),
-                    int(cy - scaled.height() / 2),
-                    scaled,
-                )
-            else:
-                mono = _initials(self.game.title)
-                mono_px = 26 if len(mono) >= 3 else 30
-                if self._size_key == "small":
-                    mono_px -= 4
-                painter.setFont(_make_px_font(mono_px, bold=True))
-                painter.setPen(QColor("#F8FAFC"))
-                painter.drawText(
-                    QRectF(cx - r_ped, cy - r_ped, r_ped * 2, r_ped * 2),
-                    Qt.AlignCenter,
-                    mono,
-                )
-
-        # Rich tall bottom scrim so Vietnamese text is crystal clear over bright artwork (like GTA V)
-        scrim = QLinearGradient(0, h * 0.42, 0, h)
-        scrim.setColorAt(0.0, QColor(7, 10, 18, 0))
-        scrim.setColorAt(0.55, QColor(7, 10, 18, 210))
-        scrim.setColorAt(0.80, QColor(7, 10, 18, 242))
-        scrim.setColorAt(1.0, QColor(7, 10, 18, 252))
-        painter.fillRect(QRectF(0, h * 0.42, w, h * 0.58), scrim)
-
-        # Hover overlay veil + centered PLAY pill
-        if self._hovered:
-            painter.fillRect(rect, QColor(7, 10, 18, 118))
-            btn_rect = self._play_btn_rect()
-            btn_color = QColor("#EF4444") if self._running else QColor(play_hex)
-            painter.setPen(Qt.NoPen)
-            painter.setBrush(btn_color)
-            painter.drawRoundedRect(btn_rect, 19, 19)
-
-            painter.setFont(_make_px_font(13, bold=True))
-            painter.setPen(QColor("#FFFFFF"))
-            btn_text = f"● {format_elapsed_clock(self._elapsed)}" if self._running else "▶  CHƠI"
-            painter.drawText(btn_rect, Qt.AlignCenter, btn_text)
-
-        # Platform pill (top-left)
-        pinfo = get_platform_info(self.game.platform)
-        badge_text = pinfo["short_label"]
-        badge_font = _make_px_font(10, bold=True)
-        painter.setFont(badge_font)
-        fm_b = QFontMetrics(badge_font)
-        bw = fm_b.horizontalAdvance(badge_text) + 14
-        badge_rect = QRectF(9, 9, bw, 21)
-        painter.setPen(Qt.NoPen)
-        painter.setBrush(QColor(9, 12, 22, 220))
-        painter.drawRoundedRect(badge_rect, 6, 6)
-        painter.setPen(QPen(QColor(pinfo["color"]), 1))
-        painter.setBrush(Qt.NoBrush)
-        painter.drawRoundedRect(badge_rect, 6, 6)
-        painter.setPen(QColor(pinfo["color"]))
-        painter.drawText(badge_rect, Qt.AlignCenter, badge_text)
-
-        # Running pill (below platform pill)
-        if self._running and not self._hovered:
-            rr = QRectF(9, 34, 82, 20)
-            painter.setPen(Qt.NoPen)
-            painter.setBrush(QColor(16, 185, 129, 238))
-            painter.drawRoundedRect(rr, 6, 6)
-            painter.setFont(_make_px_font(10, bold=True))
-            painter.setPen(QColor("#FFFFFF"))
-            painter.drawText(rr, Qt.AlignCenter, f"● {format_elapsed_clock(self._elapsed)}")
-
-        # Favorite star button (top-right)
-        if self.game.is_favorite or self._hovered:
-            fr = self._fav_rect()
-            painter.setPen(Qt.NoPen)
-            painter.setBrush(QColor(9, 12, 22, 210))
-            painter.drawEllipse(fr)
-            painter.setFont(_make_px_font(15, bold=True))
-            painter.setPen(QColor("#F59E0B") if self.game.is_favorite else QColor("#CBD5E1"))
-            painter.drawText(fr, Qt.AlignCenter, "★" if self.game.is_favorite else "☆")
-
-        # Deterministic DPI-proof title (1 or 2 individual lines, ZERO top clipping!)
-        text_w = w - 52
-        title_px = 12 if self._size_key == "small" else 13
-        title_font = _make_px_font(title_px, bold=True)
-        painter.setFont(title_font)
-        tfm = QFontMetrics(title_font)
-        lines = _wrap_two_lines(self.game.title, tfm, int(text_w))
-        line_h = tfm.height() + 1
-
-        sub_bottom_y = h - 24
-        first_line_top = sub_bottom_y - 3 - len(lines) * line_h
-        painter.setPen(QColor("#F8FAFC"))
-        for idx, line in enumerate(lines):
-            ly = first_line_top + idx * line_h
-            painter.drawText(QRectF(11, ly, text_w, line_h + 2), Qt.AlignLeft | Qt.AlignVCenter, line)
-
-        # Subtitle (playtime / running elapsed)
-        painter.setFont(_make_px_font(11, bold=False))
-        painter.setPen(QColor("#34D399") if self._running else QColor("#A8B3CF"))
-        sub_text = (
-            f"Đang chạy • {format_elapsed_clock(self._elapsed)}"
-            if self._running
-            else format_playtime(self.game.total_playtime_seconds)
+        paint_game_card_to_painter(
+            painter,
+            QRectF(0, 0, self.width(), self.height()),
+            self.game,
+            size_key=self._size_key,
+            selected=self._selected,
+            hovered=self._hovered,
+            running=self._running,
+            elapsed_seconds=self._elapsed,
+            cover_pm=self._cover_pm,
+            icon_pm=self._icon_pm,
         )
-        painter.drawText(QRectF(11, h - 23, text_w, 16), Qt.AlignLeft | Qt.AlignVCenter, sub_text)
-
-        # Persistent 1-click quick-play circular button (bottom-right)
-        qp = self._quick_play_rect()
-        qp_color = QColor("#EF4444") if self._running else QColor(play_hex)
-        if not self._hovered:
-            qp_color.setAlpha(232)
-        painter.setPen(Qt.NoPen)
-        painter.setBrush(qp_color)
-        painter.drawEllipse(qp)
-        painter.setFont(_make_px_font(12, bold=True))
-        painter.setPen(QColor("#FFFFFF"))
-        painter.drawText(
-            qp.adjusted(1 if not self._running else 0, 0, 0, 0),
-            Qt.AlignCenter,
-            "■" if self._running else "▶",
-        )
-
-        painter.restore()
-
-        # Luminous border synced to active theme
-        if self._running:
-            pen = QPen(QColor(play_hex), 2.4)
-        elif self._selected:
-            pen = QPen(QColor(accent_hex), 2.4)
-        elif self._hovered:
-            hc = QColor(accent_hex)
-            hc.setAlpha(185)
-            pen = QPen(hc, 1.8)
-        else:
-            pen = QPen(QColor(theme["border"]), 1.1)
-        painter.setPen(pen)
-        painter.setBrush(Qt.NoBrush)
-        painter.drawRoundedRect(rect, radius, radius)

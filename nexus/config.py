@@ -141,6 +141,12 @@ DEFAULT_SETTINGS = {
     "theme_name": "cyber_nebula",
     "show_launcher_dock": True,
     "auto_check_updates": True,
+    "global_hotkey": "alt+space",
+    "game_mode_power_boost": False,
+    "game_mode_on_battery": False,
+    "game_mode_trim_ram": True,
+    "cloud_sync_enabled": False,
+    "cloud_sync_dir": "",
 }
 
 CARD_SIZES = {

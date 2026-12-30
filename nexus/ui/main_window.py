@@ -26,15 +26,16 @@ from PyQt5.QtWidgets import (
 )
 
 from .. import APP_NAME, APP_VERSION
-from ..artwork_fetcher import download_artwork, search_game_artwork
+from ..cloud_sync import CloudSyncManager
 from ..config import COVERS_DIR, HEROES_DIR, ICONS_DIR, get_platform_info
 from ..database import GameDatabase
+from ..game_mode import GameModeController
+from ..hotkey import GlobalHotkeyManager
 from ..icon_extractor import extract_exe_icon, is_valid_image_file
 from ..launcher import GameLauncher
 from ..models import FilterState, Game, GameLauncherApp
 from ..monitor import SystemMonitor
-from ..scanners.launchers import scan_installed_launchers
-from ..scanners.riot import find_riot_game_icon_exe
+from ..pixmap_cache import get_pixmap_cache
 from ..updater import ReleaseInfo, check_latest_release, is_newer_version
 from ..utils import (
     clean_game_title,
@@ -43,24 +44,17 @@ from ..utils import (
     parse_url_shortcut,
     resolve_lnk_batch,
 )
-from .dialogs.artwork_dialog import ArtworkDialog
-from .dialogs.game_editor import GameEditorDialog
-from .dialogs.launcher_editor import LauncherEditorDialog
-from .dialogs.random_dialog import RandomPickerDialog
-from .dialogs.scanner_dialog import ScannerDialog
-from .dialogs.settings_dialog import SettingsDialog
-from .dialogs.update_dialog import UpdateDialog
-from .flow_layout import FlowLayout
+from .dialogs.quick_palette import QuickLaunchPalette
 from .theme import get_current_theme, get_current_theme_name, get_stylesheet, set_current_theme
 from .tray import TrayController
 from .widgets.detail_panel import DetailPanel
 from .widgets.empty_state import EmptyStateWidget
-from .widgets.game_card import GameCard
 from .widgets.game_list_row import GameListRow
 from .widgets.launcher_dock import LauncherDock
 from .widgets.launchers_view import LaunchersView
 from .widgets.sidebar import Sidebar
 from .widgets.topbar import TopBar
+from .widgets.virtual_game_grid import VirtualGameGridView
 
 
 class _AutoArtWorker(QThread):
@@ -73,6 +67,8 @@ class _AutoArtWorker(QThread):
         self._games = games
 
     def run(self):
+        from ..artwork_fetcher import download_artwork, search_game_artwork
+
         total = len(self._games)
         updated = 0
         for idx, g in enumerate(self._games, start=1):
@@ -105,8 +101,9 @@ class _LauncherScanWorker(QThread):
 
     def run(self):
         try:
-            items = scan_installed_launchers(db=None)
-            self.finished_scan.emit(items)
+            from ..scanners.launchers import scan_installed_launchers
+
+            self.finished_scan.emit(scan_installed_launchers(db=None))
         except Exception:
             self.finished_scan.emit([])
 
@@ -160,10 +157,10 @@ class MainWindow(QMainWindow):
         self._app_icon = app_icon or QIcon()
         self._force_quit = False
         self._games_cache: list[Game] = []
+        self._search_index: dict[int, str] = {}
         self._launchers_cache: list[GameLauncherApp] = []
         self._filtered_games: list[Game] = []
         self._selected_game_id: Optional[int] = None
-        self._cards_by_id: dict[int, GameCard] = {}
         self._rows_by_id: dict[int, GameListRow] = {}
         self._art_worker: Optional[_AutoArtWorker] = None
         self._launcher_scan_worker: Optional[_LauncherScanWorker] = None
@@ -175,6 +172,11 @@ class MainWindow(QMainWindow):
         self._search_timer.setInterval(120)
         self._search_timer.timeout.connect(self._flush_search_filter)
         self._pending_query = ""
+
+        self._cloud_sync_timer = QTimer(self)
+        self._cloud_sync_timer.setSingleShot(True)
+        self._cloud_sync_timer.setInterval(5000)
+        self._cloud_sync_timer.timeout.connect(self._flush_cloud_sync)
 
         self._view_mode = str(self.db.get_setting("view_mode", "grid"))
         self._card_size = str(self.db.get_setting("card_size", "medium"))
@@ -197,10 +199,22 @@ class MainWindow(QMainWindow):
         self.launcher.launch_failed.connect(self._on_launch_failed)
 
         self.monitor = SystemMonitor(3000, self)
+        self.game_mode = GameModeController()
+        self.cloud_sync = CloudSyncManager()
+
+        # Quick Launch Palette & Global Hotkey
+        self.quick_palette = QuickLaunchPalette()
+        self.quick_palette.launch_game_requested.connect(self._launch_game)
+        self.quick_palette.launch_launcher_requested.connect(self._open_launcher_app)
+        self.quick_palette.open_main_requested.connect(self.show_and_raise)
+
+        self.hotkey_mgr = GlobalHotkeyManager(self)
+        self.hotkey_mgr.triggered.connect(self._toggle_quick_palette)
 
         # Tray
         self.tray = TrayController(self._app_icon, self)
         self.tray.show_requested.connect(self.show_and_raise)
+        self.tray.palette_requested.connect(self._open_quick_palette)
         self.tray.scan_requested.connect(self._open_scanner)
         self.tray.launch_game_requested.connect(self._launch_game)
         self.tray.launch_launcher_requested.connect(self._open_launcher_app)
@@ -214,7 +228,10 @@ class MainWindow(QMainWindow):
         self.monitor.start()
 
         self._repair_existing_library()
-        self.reload_library()
+        self.reload_library(schedule_sync=False)
+
+        if os.environ.get("NEXUS_NO_HOTKEY") != "1":
+            self._apply_global_hotkey(str(self.db.get_setting("global_hotkey", "alt+space")), notify=False)
 
         if self.db.get_setting("auto_scan_on_startup", False):
             QTimer.singleShot(450, self._open_scanner)
@@ -265,7 +282,7 @@ class MainWindow(QMainWindow):
         self.launcher_dock.delete_requested.connect(self._delete_launcher)
         center_col.addWidget(self.launcher_dock)
 
-        # Games section header bar (hidden on Launchers Hub page)
+        # Games section header bar
         self._sub_bar_widget = QWidget()
         sub_bar = QHBoxLayout(self._sub_bar_widget)
         sub_bar.setContentsMargins(20, 10, 20, 4)
@@ -280,7 +297,7 @@ class MainWindow(QMainWindow):
         self._btn_fetch_missing = QPushButton("Tải ảnh bìa thiếu")
         self._btn_fetch_missing.setObjectName("ChipButton")
         self._btn_fetch_missing.setCursor(Qt.PointingHandCursor)
-        self._btn_fetch_missing.setToolTip("Tự động tìm & tải ảnh bìa từ Steam và Wikipedia cho game chưa có ảnh")
+        self._btn_fetch_missing.setToolTip("Tự động tìm & tải ảnh bìa từ Steam, Wikipedia và App Store")
         self._btn_fetch_missing.clicked.connect(self._fetch_missing_artwork)
         self._btn_fetch_missing.hide()
         sub_bar.addWidget(self._btn_fetch_missing)
@@ -337,15 +354,17 @@ class MainWindow(QMainWindow):
 
         self._stack = QStackedWidget()
 
-        # Page 0: Grid view
-        self._grid_scroll = QScrollArea()
-        self._grid_scroll.setWidgetResizable(True)
-        self._grid_scroll.setFrameShape(QFrame.NoFrame)
-        self._grid_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self._grid_host = QWidget()
-        self._flow_layout = FlowLayout(self._grid_host, margin=18, h_spacing=16, v_spacing=18)
-        self._grid_scroll.setWidget(self._grid_host)
-        self._stack.addWidget(self._grid_scroll)
+        # Page 0: Virtualized Grid view (smooth 500+ games with LRU cached thumbnails)
+        grid_wrap = QWidget()
+        gw_lay = QVBoxLayout(grid_wrap)
+        gw_lay.setContentsMargins(10, 6, 10, 6)
+        self.grid_view = VirtualGameGridView(card_size=self._card_size)
+        self.grid_view.game_clicked.connect(self._select_game)
+        self.grid_view.launch_requested.connect(self._launch_game)
+        self.grid_view.favorite_toggled.connect(self._toggle_favorite)
+        self.grid_view.context_menu_requested.connect(self._show_context_menu)
+        gw_lay.addWidget(self.grid_view)
+        self._stack.addWidget(grid_wrap)
 
         # Page 1: List view
         self._list_scroll = QScrollArea()
@@ -423,6 +442,21 @@ class MainWindow(QMainWindow):
     def show_toast(self, message: str, kind: str = "info", duration_ms: int = 3000) -> None:
         self._toast.show_message(message, kind=kind, duration_ms=duration_ms)
 
+    # ---------- Quick Palette & Global Hotkey ----------
+    def _apply_global_hotkey(self, preset_key: str, notify: bool = True) -> None:
+        ok, msg = self.hotkey_mgr.register(preset_key)
+        if notify:
+            self.show_toast(msg, "success" if ok else "error", 3600)
+
+    def _open_quick_palette(self) -> None:
+        self.quick_palette.popup(self._games_cache, self._launchers_cache)
+
+    def _toggle_quick_palette(self) -> None:
+        if self.quick_palette.isVisible():
+            self.quick_palette.hide()
+        else:
+            self._open_quick_palette()
+
     # ---------- Live Theme Switching ----------
     def apply_theme(self, theme_name: str) -> None:
         if not theme_name:
@@ -437,8 +471,8 @@ class MainWindow(QMainWindow):
         self.sidebar.refresh_theme()
         self.launcher_dock.refresh_theme()
         self.launchers_view.refresh_theme()
-        for card in self._cards_by_id.values():
-            card.update()
+        self.grid_view.refresh_theme()
+        self.quick_palette.refresh_theme()
         if self._selected_game_id is not None and self.detail_panel.isVisible():
             sel = self._get_game(self._selected_game_id)
             if sel:
@@ -448,12 +482,24 @@ class MainWindow(QMainWindow):
                     elapsed_seconds=self.launcher.get_elapsed_seconds(sel.id),
                 )
 
+    # ---------- Cloud Auto-Sync ----------
+    def _schedule_cloud_sync(self) -> None:
+        if self.db.get_setting("cloud_sync_enabled", False) and str(self.db.get_setting("cloud_sync_dir", "")).strip():
+            self._cloud_sync_timer.start()
+
+    def _flush_cloud_sync(self) -> None:
+        if not self.db.get_setting("cloud_sync_enabled", False):
+            return
+        sync_dir = str(self.db.get_setting("cloud_sync_dir", "")).strip()
+        if sync_dir:
+            self.cloud_sync.push_sync(self.db, Path(sync_dir))
+
     # ---------- Library Repair & Auto-Fetch ----------
     def _repair_existing_library(self) -> None:
-        """Idempotent migration repairing old Riot names/icons already saved in library.db."""
         try:
-            games = self.db.list_games(include_hidden=True)
-            for g in games:
+            from ..scanners.riot import find_riot_game_icon_exe
+
+            for g in self.db.list_games(include_hidden=True):
                 changed = False
                 if g.platform == "riot":
                     ext = (g.external_id or "").lower()
@@ -463,7 +509,6 @@ class MainWindow(QMainWindow):
                             g.title = want
                             g.sort_title = want.lower()
                             changed = True
-                    # Replace generic RiotClientServices fist icon with real per-game executable icon
                     prod = ext.split(".", 1)[0] if "." in ext else ext
                     if prod and g.install_dir:
                         real_exe = find_riot_game_icon_exe(prod, g.install_dir)
@@ -489,9 +534,13 @@ class MainWindow(QMainWindow):
             self._fetch_missing_artwork()
 
     # ---------- Library & Launchers Refresh ----------
-    def reload_library(self) -> None:
+    def reload_library(self, schedule_sync: bool = True) -> None:
         self._games_cache = self.db.list_games(include_hidden=True)
         self._launchers_cache = self.db.list_launchers(pinned_only=False)
+        self._search_index = {
+            g.id: normalize_search_text(f"{g.title} {' '.join(g.tags)} {g.platform} {g.notes}")
+            for g in self._games_cache if g.id is not None
+        }
 
         visible = [g for g in self._games_cache if not g.is_hidden]
         hidden = [g for g in self._games_cache if g.is_hidden]
@@ -535,6 +584,9 @@ class MainWindow(QMainWindow):
             elif sel is None:
                 self._selected_game_id = None
                 self.detail_panel.hide()
+
+        if schedule_sync:
+            self._schedule_cloud_sync()
 
     def _get_game(self, game_id: int) -> Optional[Game]:
         return next((g for g in self._games_cache if g.id == game_id), None)
@@ -585,10 +637,7 @@ class MainWindow(QMainWindow):
         if q_norm:
             pool = [
                 g for g in pool
-                if q_norm in normalize_search_text(g.title)
-                or any(q_norm in normalize_search_text(t) for t in g.tags)
-                or q_norm in normalize_search_text(g.platform)
-                or q_norm in normalize_search_text(g.notes)
+                if g.id is not None and q_norm in self._search_index.get(g.id, "")
             ]
 
         if f.sort_by == "recent":
@@ -619,8 +668,6 @@ class MainWindow(QMainWindow):
                 w.deleteLater()
 
     def _render_games(self) -> None:
-        self._cards_by_id.clear()
-        self._flow_layout.clear_widgets()
         self._clear_list_view()
 
         if not self._filtered_games:
@@ -630,6 +677,7 @@ class MainWindow(QMainWindow):
             return
 
         running_ids = self.launcher.running_game_ids()
+        running_map = {gid: self.launcher.get_elapsed_seconds(gid) for gid in running_ids}
 
         if self._view_mode == "list":
             for g in self._filtered_games:
@@ -637,7 +685,7 @@ class MainWindow(QMainWindow):
                     g,
                     selected=(g.id == self._selected_game_id),
                     running=(g.id in running_ids),
-                    elapsed_seconds=self.launcher.get_elapsed_seconds(g.id) if g.id else 0,
+                    elapsed_seconds=running_map.get(g.id, 0) if g.id else 0,
                 )
                 row.clicked.connect(self._select_game)
                 row.launch_requested.connect(self._launch_game)
@@ -649,22 +697,8 @@ class MainWindow(QMainWindow):
             self._list_layout.addStretch()
             self._stack.setCurrentIndex(1)
         else:
-            for g in self._filtered_games:
-                card = GameCard(
-                    g,
-                    size_key=self._card_size,
-                    selected=(g.id == self._selected_game_id),
-                    running=(g.id in running_ids),
-                    elapsed_seconds=self.launcher.get_elapsed_seconds(g.id) if g.id else 0,
-                )
-                card.clicked.connect(self._select_game)
-                card.launch_requested.connect(self._launch_game)
-                card.favorite_toggled.connect(self._toggle_favorite)
-                card.context_menu_requested.connect(self._show_context_menu)
-                self._flow_layout.addWidget(card)
-                if g.id is not None:
-                    self._cards_by_id[g.id] = card
-            self._grid_host.updateGeometry()
+            self.grid_view.selected_game_id = self._selected_game_id
+            self.grid_view.set_games(self._filtered_games, running_map=running_map)
             self._stack.setCurrentIndex(0)
 
     # ---------- Auto-Fetch Missing Artwork ----------
@@ -695,8 +729,10 @@ class MainWindow(QMainWindow):
             return
         if cover:
             g.cover_path = cover
+            get_pixmap_cache().invalidate(cover)
         if hero:
             g.hero_path = hero
+            get_pixmap_cache().invalidate(hero)
         self.db.update_game(g)
         cached = self._get_game(game_id)
         if cached:
@@ -704,8 +740,7 @@ class MainWindow(QMainWindow):
                 cached.cover_path = cover
             if hero:
                 cached.hero_path = hero
-            if game_id in self._cards_by_id:
-                self._cards_by_id[game_id].update_game(cached)
+            self.grid_view.update_game(cached)
             if self._selected_game_id == game_id and self.detail_panel.isVisible():
                 self.detail_panel.set_game(
                     cached,
@@ -775,8 +810,7 @@ class MainWindow(QMainWindow):
     def _on_card_size_changed(self, size_key: str) -> None:
         self._card_size = size_key
         self.db.set_setting("card_size", size_key)
-        if self._view_mode == "grid":
-            self._render_games()
+        self.grid_view.set_card_size(size_key)
 
     def _reset_filters(self) -> None:
         self.topbar.search_input.clear()
@@ -858,6 +892,8 @@ class MainWindow(QMainWindow):
             self.show_toast("Tất cả trình khởi chạy trên máy đều đã có trong danh sách.", "info")
 
     def _open_add_launcher(self) -> None:
+        from .dialogs.launcher_editor import LauncherEditorDialog
+
         dlg = LauncherEditorDialog(None, self)
         if dlg.exec_() and dlg.result_launcher:
             saved = self.db.add_launcher(dlg.result_launcher)
@@ -865,6 +901,8 @@ class MainWindow(QMainWindow):
             self.show_toast(f"Đã thêm launcher '{saved.name}'!", "success")
 
     def _open_edit_launcher(self, launcher_id: int) -> None:
+        from .dialogs.launcher_editor import LauncherEditorDialog
+
         app = self._get_launcher(launcher_id)
         if not app:
             return
@@ -914,15 +952,11 @@ class MainWindow(QMainWindow):
     def _select_game(self, game_id: int) -> None:
         old = self._selected_game_id
         self._selected_game_id = game_id
-        if old is not None:
-            if old in self._cards_by_id:
-                self._cards_by_id[old].set_selected(False)
-            if old in self._rows_by_id:
-                self._rows_by_id[old].set_selected(False)
-        if game_id in self._cards_by_id:
-            self._cards_by_id[game_id].set_selected(True)
+        if old is not None and old in self._rows_by_id:
+            self._rows_by_id[old].set_selected(False)
         if game_id in self._rows_by_id:
             self._rows_by_id[game_id].set_selected(True)
+        self.grid_view.set_selected_id(game_id)
 
         g = self._get_game(game_id)
         if g:
@@ -934,12 +968,10 @@ class MainWindow(QMainWindow):
 
     def _close_detail_panel(self) -> None:
         self.detail_panel.hide()
-        if self._selected_game_id is not None:
-            if self._selected_game_id in self._cards_by_id:
-                self._cards_by_id[self._selected_game_id].set_selected(False)
-            if self._selected_game_id in self._rows_by_id:
-                self._rows_by_id[self._selected_game_id].set_selected(False)
+        if self._selected_game_id is not None and self._selected_game_id in self._rows_by_id:
+            self._rows_by_id[self._selected_game_id].set_selected(False)
         self._selected_game_id = None
+        self.grid_view.set_selected_id(None)
 
     def _launch_game(self, game_id: int) -> None:
         g = self._get_game(game_id)
@@ -954,24 +986,33 @@ class MainWindow(QMainWindow):
             self.tray.notify("Nexus Game Launcher", f"Đang mở {g.title}...")
 
     def _on_game_started(self, game_id: int, title: str) -> None:
-        self.show_toast(f"Đang khởi chạy {title}...", "success")
-        if game_id in self._cards_by_id:
-            self._cards_by_id[game_id].set_running(True, 0)
+        actions = self.game_mode.on_game_started(
+            enable_power_boost=bool(self.db.get_setting("game_mode_power_boost", False)),
+            allow_on_battery=bool(self.db.get_setting("game_mode_on_battery", False)),
+            enable_ram_trim=bool(self.db.get_setting("game_mode_trim_ram", True)),
+        )
+        note = f" ({', '.join(actions)})" if actions else ""
+        self.show_toast(f"Đang khởi chạy {title}...{note}", "success")
+        self.grid_view.set_running_state(game_id, True, 0)
         if game_id in self._rows_by_id:
             self._rows_by_id[game_id].set_running(True, 0)
         if self._selected_game_id == game_id:
             self.detail_panel.set_running_state(True, 0)
-        self.reload_library()
+        self.reload_library(schedule_sync=False)
 
     def _on_game_stopped(self, game_id: int, duration: int) -> None:
+        self.grid_view.set_running_state(game_id, False, 0)
+        restored = False
+        if not self.launcher.running_game_ids():
+            restored = self.game_mode.on_all_games_stopped()
         self.reload_library()
         g = self._get_game(game_id)
         if g and duration >= 60:
-            self.show_toast(f"Đã lưu phiên chơi {g.title} ({duration // 60} phút)", "info")
+            extra = " • Đã khôi phục Power Plan" if restored else ""
+            self.show_toast(f"Đã lưu phiên chơi {g.title} ({duration // 60} phút){extra}", "info")
 
     def _on_playtime_tick(self, game_id: int, elapsed: int) -> None:
-        if game_id in self._cards_by_id:
-            self._cards_by_id[game_id].set_running(True, elapsed)
+        self.grid_view.set_running_state(game_id, True, elapsed)
         if game_id in self._rows_by_id:
             self._rows_by_id[game_id].set_running(True, elapsed)
         if self._selected_game_id == game_id:
@@ -1007,6 +1048,7 @@ class MainWindow(QMainWindow):
             return
         g.notes = notes
         self.db.update_game(g)
+        self._schedule_cloud_sync()
 
     def _set_tags(self, game_id: int, tags: list[str]) -> None:
         g = self._get_game(game_id)
@@ -1028,6 +1070,7 @@ class MainWindow(QMainWindow):
         if g.is_hidden and self._filter.collection != "hidden":
             self.detail_panel.hide()
             self._selected_game_id = None
+            self.grid_view.set_selected_id(None)
         self.reload_library()
 
     def _open_game_folder(self, game_id: int) -> None:
@@ -1054,6 +1097,7 @@ class MainWindow(QMainWindow):
             if self._selected_game_id == game_id:
                 self._selected_game_id = None
                 self.detail_panel.hide()
+                self.grid_view.set_selected_id(None)
             self.show_toast(f"Đã xóa '{g.title}' khỏi danh sách", "info")
             self.reload_library()
 
@@ -1099,8 +1143,10 @@ class MainWindow(QMainWindow):
 
         menu.exec_(global_pos)
 
-    # ---------- Dialogs ----------
+    # ---------- Lazy-Loaded Dialogs ----------
     def _open_add_game(self) -> None:
+        from .dialogs.game_editor import GameEditorDialog
+
         dlg = GameEditorDialog(None, self)
         if dlg.exec_() and dlg.result_game:
             saved = self.db.add_game(dlg.result_game)
@@ -1110,17 +1156,23 @@ class MainWindow(QMainWindow):
             self.show_toast(f"Đã thêm '{saved.title}'", "success")
 
     def _open_edit_game(self, game_id: int) -> None:
+        from .dialogs.game_editor import GameEditorDialog
+
         g = self._get_game(game_id)
         if not g:
             return
         dlg = GameEditorDialog(g, self)
         if dlg.exec_() and dlg.result_game:
             self.db.update_game(dlg.result_game)
+            if dlg.result_game.cover_path:
+                get_pixmap_cache().invalidate(dlg.result_game.cover_path)
             self.reload_library()
             self._select_game(game_id)
             self.show_toast(f"Đã cập nhật '{dlg.result_game.title}'", "success")
 
     def _open_artwork_for_game(self, game_id: int) -> None:
+        from .dialogs.artwork_dialog import ArtworkDialog
+
         g = self._get_game(game_id)
         if not g:
             return
@@ -1128,13 +1180,17 @@ class MainWindow(QMainWindow):
         if dlg.exec_():
             if dlg.selected_cover:
                 g.cover_path = dlg.selected_cover
+                get_pixmap_cache().invalidate(dlg.selected_cover)
             if dlg.selected_hero:
                 g.hero_path = dlg.selected_hero
+                get_pixmap_cache().invalidate(dlg.selected_hero)
             self.db.update_game(g)
             self.reload_library()
             self.show_toast(f"Đã cập nhật ảnh bìa cho '{g.title}'", "success")
 
     def _open_scanner(self, initial_folder: Optional[str] = None) -> None:
+        from .dialogs.scanner_dialog import ScannerDialog
+
         dlg = ScannerDialog(self.db, initial_folder=initial_folder, auto_start=False, parent=self)
         if dlg.exec_() and dlg.imported_count > 0:
             self.reload_library()
@@ -1148,6 +1204,8 @@ class MainWindow(QMainWindow):
             self._open_scanner(initial_folder=folder)
 
     def _open_random_picker(self) -> None:
+        from .dialogs.random_dialog import RandomPickerDialog
+
         if not any(not g.is_hidden for g in self._games_cache):
             self.show_toast("Chưa có game nào để quay ngẫu nhiên!", "info")
             return
@@ -1156,10 +1214,14 @@ class MainWindow(QMainWindow):
             self._launch_game(dlg.launch_game_id)
 
     def _open_settings(self) -> None:
-        dlg = SettingsDialog(self.db, self)
+        from .dialogs.settings_dialog import SettingsDialog
+
+        dlg = SettingsDialog(self.db, parent=self)
         dlg.library_changed.connect(self.reload_library)
         dlg.theme_changed.connect(self.apply_theme)
+        dlg.hotkey_changed.connect(lambda hk: self._apply_global_hotkey(hk, notify=True))
         dlg.check_updates_requested.connect(self._open_update_dialog)
+        dlg.open_palette_requested.connect(self._open_quick_palette)
         dlg.exec_()
         self._apply_filter_and_render()
 
@@ -1176,6 +1238,8 @@ class MainWindow(QMainWindow):
         self.show_toast(f"Có bản cập nhật mới v{info.version} trên GitHub! Bấm nút 'Cập nhật' ở góc trên.", "info", 4500)
 
     def _open_update_dialog(self) -> None:
+        from .dialogs.update_dialog import UpdateDialog
+
         dlg = UpdateDialog(release_info=self._latest_release, auto_check=(self._latest_release is None), parent=self)
         dlg.restart_requested.connect(self._quit_app)
         dlg.exec_()
@@ -1195,7 +1259,6 @@ class MainWindow(QMainWindow):
         dirs = [p for p in paths if p.is_dir()]
         files = [p for p in paths if p.is_file() and p.suffix.lower() in (".exe", ".lnk", ".url")]
 
-        # If dropped while on the Launchers Hub page, add as Launchers directly!
         if self._filter.collection == "launchers" and files:
             lnks = [f for f in files if f.suffix.lower() == ".lnk"]
             lnk_map = resolve_lnk_batch(lnks) if lnks else {}
@@ -1310,20 +1373,25 @@ class MainWindow(QMainWindow):
         self.raise_()
         self.activateWindow()
 
-    def _quit_app(self) -> None:
-        self._force_quit = True
+    def _cleanup_resources(self) -> None:
         if self._art_worker and self._art_worker.isRunning():
             self._art_worker.requestInterruption()
             self._art_worker.wait(500)
+        self._flush_cloud_sync()
+        self.game_mode.on_all_games_stopped()
+        self.hotkey_mgr.cleanup()
         self.launcher.shutdown()
         self.monitor.stop()
         self.tray.hide()
         self.db.close()
+
+    def _quit_app(self) -> None:
+        self._force_quit = True
+        self._cleanup_resources()
         QApplication.quit()
 
     def hideEvent(self, event):
         super().hideEvent(event)
-        # Pause psutil hardware polling while hidden in System Tray for zero idle CPU usage
         if hasattr(self, "monitor"):
             self.monitor.stop()
 
@@ -1342,14 +1410,8 @@ class MainWindow(QMainWindow):
             self.hide()
             self.tray.notify(
                 "Nexus Game Launcher",
-                "Đang chạy ngầm ở khay hệ thống. Nhấn đúp biểu tượng để mở lại.",
+                "Đang chạy ngầm ở khay hệ thống. Nhấn Alt+Space để tìm nhanh game!",
             )
             return
-        if self._art_worker and self._art_worker.isRunning():
-            self._art_worker.requestInterruption()
-            self._art_worker.wait(500)
-        self.launcher.shutdown()
-        self.monitor.stop()
-        self.tray.hide()
-        self.db.close()
+        self._cleanup_resources()
         event.accept()

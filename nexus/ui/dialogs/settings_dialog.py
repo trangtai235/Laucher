@@ -10,18 +10,24 @@ from PyQt5.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QListWidget,
     QMessageBox,
     QProgressBar,
     QPushButton,
+    QTabWidget,
     QVBoxLayout,
+    QWidget,
 )
 
 from ... import APP_VERSION
 from ...artwork_fetcher import download_artwork, search_game_artwork
+from ...cloud_sync import CloudSyncManager, detect_cloud_folders
 from ...config import APP_ROOT, ASSETS_DIR, COVERS_DIR, HEROES_DIR
 from ...database import GameDatabase
+from ...hotkey import HOTKEY_PRESETS
 from ...icon_extractor import is_valid_image_file
+from ...pixmap_cache import get_pixmap_cache
 from ...utils import (
     create_desktop_shortcut,
     ensure_app_icons,
@@ -47,14 +53,18 @@ class _BatchArtworkWorker(QThread):
             return
         updated = 0
         for idx, g in enumerate(games):
-            pct = int(((idx) / total) * 100)
+            pct = int((idx / total) * 100)
             self.progress.emit(pct, f"Đang tìm ảnh cho: {g.title}...")
             try:
                 results = search_game_artwork(g.title, timeout=6.0)
                 if results:
                     first = results[0]
-                    cover = download_artwork(first["cover_urls"], COVERS_DIR, f"auto_{g.id}_cov", (900, 1350), timeout=8.0)
-                    hero = download_artwork(first["hero_urls"], HEROES_DIR, f"auto_{g.id}_hero", (1920, 700), timeout=8.0)
+                    cover = download_artwork(
+                        first["cover_urls"], COVERS_DIR, f"auto_{g.id}_cov", (900, 1350), timeout=8.0
+                    )
+                    hero = download_artwork(
+                        first["hero_urls"], HEROES_DIR, f"auto_{g.id}_hero", (1920, 700), timeout=8.0
+                    )
                     if cover:
                         g.cover_path = cover
                     if hero and not is_valid_image_file(g.hero_path):
@@ -71,35 +81,68 @@ class _BatchArtworkWorker(QThread):
 class SettingsDialog(QDialog):
     library_changed = pyqtSignal()
     theme_changed = pyqtSignal(str)
+    hotkey_changed = pyqtSignal(str)
     check_updates_requested = pyqtSignal()
+    open_palette_requested = pyqtSignal()
 
-    def __init__(self, db: GameDatabase, parent=None):
+    def __init__(self, db: GameDatabase, initial_tab: int = 0, parent=None):
         super().__init__(parent)
         self.db = db
         self._art_worker: Optional[_BatchArtworkWorker] = None
+        self._cloud_mgr = CloudSyncManager()
 
-        self.setWindowTitle("Cài đặt — Nexus Game Launcher")
-        self.resize(580, 620)
+        self.setWindowTitle(f"Cài đặt — Nexus Game Launcher v{APP_VERSION}")
+        self.resize(650, 560)
 
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(22, 18, 22, 18)
-        layout.setSpacing(14)
+        root = QVBoxLayout(self)
+        root.setContentsMargins(20, 16, 20, 16)
+        root.setSpacing(12)
 
         hdr = QLabel("Cài đặt ứng dụng")
         hdr.setStyleSheet("font-size: 18px; font-weight: 800; color: #F8FAFC;")
-        layout.addWidget(hdr)
+        root.addWidget(hdr)
 
-        # Behavior card
-        beh_card = QFrame()
-        beh_card.setObjectName("MonitorCard")
-        bl = QVBoxLayout(beh_card)
-        bl.setContentsMargins(16, 14, 16, 14)
-        bl.setSpacing(10)
-        bt = QLabel("HÀNH VI & KHỞI ĐỘNG")
-        bt.setStyleSheet("font-size: 11px; font-weight: 700; color: #64748B; letter-spacing: 0.6px;")
-        bl.addWidget(bt)
+        self.tabs = QTabWidget()
+        self.tabs.setUsesScrollButtons(False)
+        self.tabs.addTab(self._build_general_tab(), "Chung && Giao diện")
+        self.tabs.addTab(self._build_perf_tab(), "Hiệu năng")
+        self.tabs.addTab(self._build_library_tab(), "Thư viện && Cloud")
+        if 0 <= initial_tab < self.tabs.count():
+            self.tabs.setCurrentIndex(initial_tab)
+        root.addWidget(self.tabs, 1)
 
-        self.chk_min_launch = QCheckBox("Thu nhỏ xuống khay hệ thống (System Tray) khi bấm Chơi game")
+        footer = QHBoxLayout()
+        footer.addStretch()
+        btn_cancel = QPushButton("Đóng")
+        btn_cancel.clicked.connect(self.reject)
+        btn_save = QPushButton("Lưu cài đặt")
+        btn_save.setObjectName("PlayButton")
+        btn_save.setCursor(Qt.PointingHandCursor)
+        btn_save.clicked.connect(self._save)
+        footer.addWidget(btn_cancel)
+        footer.addWidget(btn_save)
+        root.addLayout(footer)
+
+    def _card(self, title: str):
+        card = QFrame()
+        card.setObjectName("MonitorCard")
+        lay = QVBoxLayout(card)
+        lay.setContentsMargins(16, 13, 16, 13)
+        lay.setSpacing(9)
+        lbl = QLabel(title)
+        lbl.setStyleSheet("font-size: 11px; font-weight: 700; color: #7A88A8; letter-spacing: 0.6px;")
+        lay.addWidget(lbl)
+        return card, lay
+
+    # ---------- Tab 1: General & Appearance ----------
+    def _build_general_tab(self) -> QWidget:
+        page = QWidget()
+        lay = QVBoxLayout(page)
+        lay.setContentsMargins(14, 14, 14, 14)
+        lay.setSpacing(12)
+
+        beh_card, bl = self._card("HÀNH VI & KHỞI ĐỘNG")
+        self.chk_min_launch = QCheckBox("Thu nhỏ xuống khay hệ thống khi bấm Chơi game")
         self.chk_min_launch.setChecked(bool(self.db.get_setting("minimize_to_tray_on_launch", True)))
         bl.addWidget(self.chk_min_launch)
 
@@ -115,7 +158,7 @@ class SettingsDialog(QDialog):
         self.chk_startup.setChecked(is_windows_startup_enabled())
         bl.addWidget(self.chk_startup)
 
-        self.chk_launcher_dock = QCheckBox("Hiển thị thanh Trình khởi chạy nhanh (Steam, Epic, Riot...) ở màn hình chính")
+        self.chk_launcher_dock = QCheckBox("Hiển thị thanh Trình khởi chạy nhanh ở màn hình chính")
         self.chk_launcher_dock.setChecked(bool(self.db.get_setting("show_launcher_dock", True)))
         bl.addWidget(self.chk_launcher_dock)
 
@@ -125,7 +168,6 @@ class SettingsDialog(QDialog):
 
         theme_row = QHBoxLayout()
         tlbl = QLabel("Tông màu giao diện:")
-        tlbl.setStyleSheet("font-size: 13px; color: #F1F5F9;")
         self.theme_combo = QComboBox()
         for tkey, tinfo in THEMES.items():
             self.theme_combo.addItem(tinfo["label"], tkey)
@@ -135,47 +177,159 @@ class SettingsDialog(QDialog):
         theme_row.addWidget(tlbl)
         theme_row.addWidget(self.theme_combo, 1)
         bl.addLayout(theme_row)
+        lay.addWidget(beh_card)
 
-        layout.addWidget(beh_card)
-
-        # Quick Desktop Shortcut + Version Updates card
-        sc_card = QFrame()
-        sc_card.setObjectName("MonitorCard")
-        sl = QHBoxLayout(sc_card)
-        sl.setContentsMargins(16, 12, 16, 12)
-        sl_text = QVBoxLayout()
-        st = QLabel(f"LỐI TẮT & PHIÊN BẢN (v{APP_VERSION})")
-        st.setStyleSheet("font-size: 11px; font-weight: 700; color: #64748B; letter-spacing: 0.6px;")
+        sc_card, sl = self._card(f"LỐI TẮT & PHIÊN BẢN (v{APP_VERSION})")
         sd = QLabel("Tạo biểu tượng ngoài Desktop hoặc kiểm tra bản Release mới nhất từ GitHub.")
         sd.setWordWrap(True)
-        sd.setStyleSheet("font-size: 12px; color: #CBD5E1;")
-        sl_text.addWidget(st)
-        sl_text.addWidget(sd)
-        sl.addLayout(sl_text, 1)
-
+        sd.setStyleSheet("font-size: 12px; color: #A8B3CF;")
+        sl.addWidget(sd)
+        btn_row = QHBoxLayout()
         btn_check_upd = QPushButton("Kiểm tra cập nhật")
         btn_check_upd.setObjectName("SecondaryButton")
         btn_check_upd.setCursor(Qt.PointingHandCursor)
         btn_check_upd.clicked.connect(self.check_updates_requested.emit)
-        sl.addWidget(btn_check_upd)
-
         btn_shortcut = QPushButton("Tạo lối tắt Desktop")
         btn_shortcut.setObjectName("AccentButton")
         btn_shortcut.setCursor(Qt.PointingHandCursor)
         btn_shortcut.clicked.connect(self._create_shortcut)
-        sl.addWidget(btn_shortcut)
-        layout.addWidget(sc_card)
+        btn_row.addWidget(btn_check_upd)
+        btn_row.addWidget(btn_shortcut)
+        btn_row.addStretch()
+        sl.addLayout(btn_row)
+        lay.addWidget(sc_card)
+        lay.addStretch()
+        return page
 
-        # Scan folders card
-        fld_card = QFrame()
-        fld_card.setObjectName("MonitorCard")
-        fl = QVBoxLayout(fld_card)
-        fl.setContentsMargins(16, 12, 16, 12)
-        fl.setSpacing(8)
+    # ---------- Tab 2: Performance, Game Mode & Global Hotkey ----------
+    def _build_perf_tab(self) -> QWidget:
+        page = QWidget()
+        lay = QVBoxLayout(page)
+        lay.setContentsMargins(14, 14, 14, 14)
+        lay.setSpacing(12)
+
+        hk_card, hl = self._card("PHÍM TẮT MỞ NHANH TOÀN CỤC (SPOTLIGHT PALETTE)")
+        hk_desc = QLabel(
+            "Nhấn tổ hợp phím này ở bất kỳ đâu trên Windows để bật thanh tìm nhanh game & launcher "
+            "kiểu Spotlight — gõ vài chữ rồi Enter là vào game ngay."
+        )
+        hk_desc.setWordWrap(True)
+        hk_desc.setStyleSheet("font-size: 12px; color: #A8B3CF;")
+        hl.addWidget(hk_desc)
+
+        hk_row = QHBoxLayout()
+        self.hotkey_combo = QComboBox()
+        for key, (label, _, _) in HOTKEY_PRESETS.items():
+            self.hotkey_combo.addItem(label, key)
+        cur_hk = str(self.db.get_setting("global_hotkey", "alt+space"))
+        hidx = self.hotkey_combo.findData(cur_hk)
+        if hidx >= 0:
+            self.hotkey_combo.setCurrentIndex(hidx)
+        hk_row.addWidget(self.hotkey_combo, 1)
+
+        btn_test_pal = QPushButton("Mở thử Quick Palette")
+        btn_test_pal.setObjectName("AccentButton")
+        btn_test_pal.setCursor(Qt.PointingHandCursor)
+        btn_test_pal.clicked.connect(self.open_palette_requested.emit)
+        hk_row.addWidget(btn_test_pal)
+        hl.addLayout(hk_row)
+        lay.addWidget(hk_card)
+
+        gm_card, gl = self._card("CHẾ ĐỘ GAME MODE CHO LAPTOP")
+        self.chk_gm_trim = QCheckBox("Tự động giải phóng RAM nền && cắt bớt cache ảnh khi bấm Chơi game")
+        self.chk_gm_trim.setChecked(bool(self.db.get_setting("game_mode_trim_ram", True)))
+        gl.addWidget(self.chk_gm_trim)
+
+        self.chk_gm_power = QCheckBox("Tự chuyển Windows Power Plan sang High Performance khi chơi (tự khôi phục khi thoát)")
+        self.chk_gm_power.setChecked(bool(self.db.get_setting("game_mode_power_boost", False)))
+        gl.addWidget(self.chk_gm_power)
+
+        self.chk_gm_batt = QCheckBox("Cho phép bật hiệu năng cao cả khi đang dùng Pin (mặc định chỉ bật khi cắm sạc)")
+        self.chk_gm_batt.setChecked(bool(self.db.get_setting("game_mode_on_battery", False)))
+        gl.addWidget(self.chk_gm_batt)
+        lay.addWidget(gm_card)
+
+        cache_card, cl = self._card("BỘ NHỚ ĐỆM ẢNH (LRU THUMBNAIL CACHE)")
+        c_row = QHBoxLayout()
+        self._cache_lbl = QLabel()
+        self._refresh_cache_label()
+        c_row.addWidget(self._cache_lbl, 1)
+        btn_clear_cache = QPushButton("Dọn cache RAM ngay")
+        btn_clear_cache.setObjectName("SecondaryButton")
+        btn_clear_cache.setCursor(Qt.PointingHandCursor)
+        btn_clear_cache.clicked.connect(self._clear_cache)
+        c_row.addWidget(btn_clear_cache)
+        cl.addLayout(c_row)
+        lay.addWidget(cache_card)
+        lay.addStretch()
+        return page
+
+    # ---------- Tab 3: Library, Scan Folders & Cloud Sync ----------
+    def _build_library_tab(self) -> QWidget:
+        page = QWidget()
+        lay = QVBoxLayout(page)
+        lay.setContentsMargins(14, 14, 14, 14)
+        lay.setSpacing(12)
+
+        # Cloud Sync Card
+        cs_card, csl = self._card("ĐỒNG BỘ ĐÁM MÂY QUA THƯ MỤC (ONEDRIVE / GOOGLE DRIVE / DROPBOX)")
+        cs_desc = QLabel(
+            "Tự động sao lưu danh sách game, launcher, ghi chú & thống kê giờ chơi vào thư mục cloud sẵn có "
+            "(giữ 3 bản sao lưu gần nhất)."
+        )
+        cs_desc.setWordWrap(True)
+        cs_desc.setStyleSheet("font-size: 12px; color: #A8B3CF;")
+        csl.addWidget(cs_desc)
+
+        dir_row = QHBoxLayout()
+        self.cloud_dir_edit = QLineEdit(str(self.db.get_setting("cloud_sync_dir", "")))
+        self.cloud_dir_edit.setPlaceholderText("Chọn thư mục OneDrive / Google Drive / Dropbox...")
+        self.cloud_dir_edit.textChanged.connect(self._refresh_cloud_status)
+        btn_pick_cloud = QPushButton("Chọn...")
+        btn_pick_cloud.clicked.connect(self._pick_cloud_dir)
+        dir_row.addWidget(self.cloud_dir_edit, 1)
+        dir_row.addWidget(btn_pick_cloud)
+        csl.addLayout(dir_row)
+
+        # Quick-pick chips for detected cloud folders
+        detected = detect_cloud_folders()
+        if detected:
+            chips_row = QHBoxLayout()
+            chips_row.setSpacing(6)
+            for label, path in detected[:3]:
+                cb = QPushButton(f"Dùng {label}")
+                cb.setObjectName("ChipButton")
+                cb.setCursor(Qt.PointingHandCursor)
+                cb.clicked.connect(lambda checked=False, p=path: self.cloud_dir_edit.setText(p))
+                chips_row.addWidget(cb)
+            chips_row.addStretch()
+            csl.addLayout(chips_row)
+
+        self.chk_cloud_auto = QCheckBox("Tự động đồng bộ khi thư viện thay đổi hoặc khi thoát app")
+        self.chk_cloud_auto.setChecked(bool(self.db.get_setting("cloud_sync_enabled", False)))
+        csl.addWidget(self.chk_cloud_auto)
+
+        act_row = QHBoxLayout()
+        self._cloud_status_lbl = QLabel()
+        self._cloud_status_lbl.setStyleSheet("font-size: 12px; color: #7A88A8;")
+        self._refresh_cloud_status()
+        act_row.addWidget(self._cloud_status_lbl, 1)
+        btn_sync_now = QPushButton("Đồng bộ ngay")
+        btn_sync_now.setObjectName("AccentButton")
+        btn_sync_now.setCursor(Qt.PointingHandCursor)
+        btn_sync_now.clicked.connect(self._cloud_push_now)
+        btn_restore_cloud = QPushButton("Khôi phục từ Cloud")
+        btn_restore_cloud.setObjectName("SecondaryButton")
+        btn_restore_cloud.setCursor(Qt.PointingHandCursor)
+        btn_restore_cloud.clicked.connect(self._cloud_pull_now)
+        act_row.addWidget(btn_sync_now)
+        act_row.addWidget(btn_restore_cloud)
+        csl.addLayout(act_row)
+        lay.addWidget(cs_card)
+
+        # Saved scan folders
+        fld_card, fl = self._card("THƯ MỤC GAME ĐÃ LƯU")
         fh = QHBoxLayout()
-        ft = QLabel("THƯ MỤC GAME ĐÃ LƯU")
-        ft.setStyleSheet("font-size: 11px; font-weight: 700; color: #64748B; letter-spacing: 0.6px;")
-        fh.addWidget(ft)
         fh.addStretch()
         b_add_f = QPushButton("+ Thêm")
         b_add_f.clicked.connect(self._add_folder)
@@ -185,28 +339,20 @@ class SettingsDialog(QDialog):
         fh.addWidget(b_rem_f)
         fl.addLayout(fh)
         self._folders = QListWidget()
-        self._folders.setFixedHeight(78)
+        self._folders.setFixedHeight(68)
         for p in self.db.get_scan_folders():
             self._folders.addItem(p)
         fl.addWidget(self._folders)
-        layout.addWidget(fld_card)
+        lay.addWidget(fld_card)
 
-        # Library Tools card
-        tools_card = QFrame()
-        tools_card.setObjectName("MonitorCard")
-        tl = QVBoxLayout(tools_card)
-        tl.setContentsMargins(16, 14, 16, 14)
-        tl.setSpacing(10)
-        tt = QLabel("CÔNG CỤ THƯ VIỆN & SAO LƯU")
-        tt.setStyleSheet("font-size: 11px; font-weight: 700; color: #64748B; letter-spacing: 0.6px;")
-        tl.addWidget(tt)
-
+        # Artwork & JSON Backup
+        tools_card, tl = self._card("CÔNG CỤ THƯ VIỆN & SAO LƯU THỦ CÔNG")
         tr = QHBoxLayout()
         self._btn_auto_art = QPushButton("Tự tải ảnh bìa còn thiếu")
         self._btn_auto_art.clicked.connect(self._fetch_missing_art)
-        btn_exp = QPushButton("Xuất sao lưu JSON")
+        btn_exp = QPushButton("Xuất JSON")
         btn_exp.clicked.connect(self._export_json)
-        btn_imp = QPushButton("Nhập sao lưu JSON")
+        btn_imp = QPushButton("Nhập JSON")
         btn_imp.clicked.connect(self._import_json)
         tr.addWidget(self._btn_auto_art)
         tr.addWidget(btn_exp)
@@ -216,26 +362,55 @@ class SettingsDialog(QDialog):
         self._art_progress = QProgressBar()
         self._art_progress.hide()
         self._art_status = QLabel("")
-        self._art_status.setStyleSheet("font-size: 11px; color: #94A3B8;")
+        self._art_status.setStyleSheet("font-size: 11px; color: #A8B3CF;")
         self._art_status.hide()
         tl.addWidget(self._art_progress)
         tl.addWidget(self._art_status)
-        layout.addWidget(tools_card)
+        lay.addWidget(tools_card)
+        lay.addStretch()
+        return page
 
-        layout.addStretch()
+    # ---------- Helpers ----------
+    def _refresh_cache_label(self) -> None:
+        st = get_pixmap_cache().stats()
+        self._cache_lbl.setText(f"Đang giữ {st['count']} ảnh thu nhỏ ({st['mb']} MB RAM)")
 
-        # Footer Save/Close
-        footer = QHBoxLayout()
-        footer.addStretch()
-        btn_cancel = QPushButton("Đóng")
-        btn_cancel.clicked.connect(self.reject)
-        btn_save = QPushButton("Lưu cài đặt")
-        btn_save.setObjectName("PlayButton")
-        btn_save.setCursor(Qt.PointingHandCursor)
-        btn_save.clicked.connect(self._save)
-        footer.addWidget(btn_cancel)
-        footer.addWidget(btn_save)
-        layout.addLayout(footer)
+    def _clear_cache(self) -> None:
+        get_pixmap_cache().clear()
+        self._refresh_cache_label()
+
+    def _refresh_cloud_status(self) -> None:
+        if hasattr(self, "_cloud_status_lbl"):
+            self._cloud_status_lbl.setText(self._cloud_mgr.get_sync_status(self.cloud_dir_edit.text().strip()))
+
+    def _pick_cloud_dir(self) -> None:
+        folder = QFileDialog.getExistingDirectory(self, "Chọn thư mục đồng bộ Cloud")
+        if folder:
+            self.cloud_dir_edit.setText(folder)
+
+    def _cloud_push_now(self) -> None:
+        d = self.cloud_dir_edit.text().strip()
+        if not d:
+            QMessageBox.warning(self, "Chưa chọn thư mục", "Vui lòng chọn thư mục OneDrive / Google Drive trước.")
+            return
+        ok, msg = self._cloud_mgr.push_sync(self.db, Path(d))
+        self._refresh_cloud_status()
+        if ok:
+            QMessageBox.information(self, "Đồng bộ thành công", msg)
+        else:
+            QMessageBox.warning(self, "Đồng bộ thất bại", msg)
+
+    def _cloud_pull_now(self) -> None:
+        d = self.cloud_dir_edit.text().strip()
+        if not d:
+            QMessageBox.warning(self, "Chưa chọn thư mục", "Vui lòng chọn thư mục OneDrive / Google Drive trước.")
+            return
+        ok, msg = self._cloud_mgr.pull_restore(self.db, Path(d))
+        if ok:
+            self.library_changed.emit()
+            QMessageBox.information(self, "Khôi phục thành công", msg)
+        else:
+            QMessageBox.warning(self, "Khôi phục thất bại", msg)
 
     def _create_shortcut(self) -> None:
         _, ico_path = ensure_app_icons(ASSETS_DIR)
@@ -312,9 +487,23 @@ class SettingsDialog(QDialog):
         self.db.set_setting("auto_scan_on_startup", self.chk_auto_scan.isChecked())
         self.db.set_setting("show_launcher_dock", self.chk_launcher_dock.isChecked())
         self.db.set_setting("auto_check_updates", self.chk_auto_update.isChecked())
+
         chosen_theme = str(self.theme_combo.currentData())
         self.db.set_setting("theme_name", chosen_theme)
         self.theme_changed.emit(chosen_theme)
+
+        chosen_hk = str(self.hotkey_combo.currentData())
+        old_hk = str(self.db.get_setting("global_hotkey", "alt+space"))
+        self.db.set_setting("global_hotkey", chosen_hk)
+        if chosen_hk != old_hk:
+            self.hotkey_changed.emit(chosen_hk)
+
+        self.db.set_setting("game_mode_trim_ram", self.chk_gm_trim.isChecked())
+        self.db.set_setting("game_mode_power_boost", self.chk_gm_power.isChecked())
+        self.db.set_setting("game_mode_on_battery", self.chk_gm_batt.isChecked())
+
+        self.db.set_setting("cloud_sync_dir", self.cloud_dir_edit.text().strip())
+        self.db.set_setting("cloud_sync_enabled", self.chk_cloud_auto.isChecked())
 
         want_startup = self.chk_startup.isChecked()
         if want_startup != is_windows_startup_enabled():

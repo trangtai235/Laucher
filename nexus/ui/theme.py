@@ -600,6 +600,37 @@ def get_stylesheet(theme_name: Optional[str] = None) -> str:
         font-weight: 600;
     }}
 
+    /* TabWidget */
+    QTabWidget::pane {{
+        border: 1px solid {p["border"]};
+        border-radius: 12px;
+        background-color: {p["sidebar"]};
+        top: -1px;
+    }}
+    QTabBar::tab {{
+        background-color: {p["surface"]};
+        color: {p["text_secondary"]};
+        border: 1px solid {p["border"]};
+        border-bottom: none;
+        padding: 9px 20px;
+        min-width: 120px;
+        margin-right: 4px;
+        border-top-left-radius: 9px;
+        border-top-right-radius: 9px;
+        font-weight: 600;
+    }}
+    QTabBar::tab:hover {{
+        color: {p["text_primary"]};
+        background-color: {p["card"]};
+    }}
+    QTabBar::tab:selected {{
+        background-color: {p["sidebar"]};
+        color: {p["accent"]};
+        border-color: {p["border"]};
+        border-bottom: 2px solid {p["accent"]};
+        font-weight: 700;
+    }}
+
     /* ToolTip */
     QToolTip {{
         background-color: {p["card"]};

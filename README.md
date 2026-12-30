@@ -1,6 +1,6 @@
-# Nexus Game Launcher (v0.0.1)
+# Nexus Game Launcher (v0.0.2)
 
-Trình quản lý & khởi chạy trò chơi tập trung cho laptop Windows — giao diện tiếng Việt hiện đại, 5 tông màu gaming đổi tức thì, tự động quét game & launcher khác, tự tải ảnh bìa đa nguồn, bộ cài Windows `.exe` / Portable `.zip` và **tự động cập nhật theo GitHub Releases**.
+Trình quản lý & khởi chạy trò chơi tập trung cho laptop Windows — **siêu gọn nhẹ, cuộn mượt 500+ game**, 5 tông màu gaming đổi tức thì, tìm nhanh toàn cục kiểu Spotlight (`Alt+Space`), Game Mode tối ưu laptop, đồng bộ đám mây OneDrive/Google Drive, tự động quét game & launcher khác, và **tự động cập nhật theo GitHub Releases**.
 
 ## Tải bản cài đặt Windows (Khuyên dùng)
 Tải trực tiếp tại trang **[GitHub Releases](https://github.com/trangtai235/Laucher/releases)**:
@@ -35,7 +35,12 @@ pip install pyinstaller
 - **Tự động quét game trên Windows:** Steam (VDF/ACF, legacy & 2025 `librarycache`, bỏ qua `Spacewar` & redistributables), Epic Games, Riot Games (tên tiếng Việt chuẩn & icon riêng từng game), HoYoPlay, Xbox / MS Store (`MicrosoftGame.config`), GOG Galaxy, Ubisoft Connect, EA App, Battle.net, lối tắt Desktop/Start Menu và thư mục game tự chọn.
 - **Quản lý các Game Launcher khác:** Thanh **Trình khởi chạy nhanh** và trang riêng **Trình khởi chạy** hỗ trợ Steam, Epic, Riot Client, HoYoPlay, Xbox, GOG, Ubisoft, EA, Battle.net, Minecraft, Roblox, Garena, Wuthering Waves, Itch.io, Playnite, giả lập (BlueStacks, LDPlayer, NoxPlayer, RetroArch, PCSX2, PPSSPP, Dolphin, RPCS3), Discord và NVIDIA App.
 - **Hệ thống ảnh bìa bền vững & đa nguồn:** Đọc ảnh an toàn qua Pillow (PNG/JPG/WebP/ICO), ghi nguyên tử, khung banner ngang 16:9 không cắt logo, tự tìm ảnh cục bộ & UWP `AppxManifest.xml`, tải ảnh đa nguồn **Steam + Wikipedia + Apple App Store**.
-- **Nhẹ & mượt cho laptop:** Tìm kiếm debounce 120ms, tạm dừng theo dõi CPU/RAM/Pin khi ẩn xuống System Tray để gần như 0% CPU chờ, giao diện DPI-proof không cắt dấu tiếng Việt, kéo thả, chọn game ngẫu nhiên, sao lưu JSON.
+- **Nhẹ & mượt cho laptop (v0.0.2):**
+  - **Virtualized Grid** (`QListView` `IconMode`) + **LRU Async Thumbnail Cache** (tải/resize ảnh ở luồng nền, giới hạn 48 MB RAM) — cuộn mượt kể cả thư viện 200–500+ game.
+  - **Global Hotkey (`Alt+Space` / `Ctrl+Shift+G` / `Alt+G`)** bật thanh **Quick Launch Palette** kiểu Spotlight ngay cả khi app ẩn ở System Tray.
+  - **Game Mode cho Laptop:** tự giải phóng RAM nền & cache ảnh khi mở game, tùy chọn tự chuyển Windows Power Plan sang *High Performance* (mặc định chỉ khi cắm sạc) và tự khôi phục khi thoát game.
+  - **Đồng bộ đám mây qua thư mục (OneDrive / Google Drive / Dropbox):** tự động sao lưu xoay vòng 3 bản `nexus_library_sync.json` và khôi phục 1 chạm.
+  - Tìm kiếm debounce 120ms kèm chỉ mục tiền xử lý không dấu, lazy import các hộp thoại phụ để mở app nhanh hơn, tạm dừng theo dõi CPU/RAM/Pin khi ẩn xuống khay hệ thống.
 
 ## Phím tắt
 | Phím tắt | Chức năng |

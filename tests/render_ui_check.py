@@ -5,6 +5,7 @@ from pathlib import Path
 
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
 os.environ["NEXUS_NO_AUTO_FETCH"] = "1"
+os.environ["NEXUS_NO_HOTKEY"] = "1"
 
 OUT_DIR = Path(
     os.environ.get("NEXUS_SCREENSHOT_DIR", str(Path(tempfile.gettempdir()) / "nexus_screenshots"))
@@ -24,13 +25,13 @@ from PyQt5.QtWidgets import QApplication
 from nexus.config import ASSETS_DIR, COVERS_DIR, ensure_directories
 from nexus.database import GameDatabase
 from nexus.models import Game, GameLauncherApp
+from nexus.ui.dialogs.settings_dialog import SettingsDialog
 from nexus.ui.main_window import MainWindow
 from nexus.ui.theme import get_stylesheet
 from nexus.utils import ensure_app_icons
 
 
 def make_bright_cover(path: Path) -> str:
-    """Simulate a bright busy box art cover (like GTA V) to verify bottom scrim contrast."""
     w, h = 400, 600
     img = Image.new("RGB", (w, h), (235, 220, 190))
     draw = ImageDraw.Draw(img)
@@ -42,7 +43,7 @@ def make_bright_cover(path: Path) -> str:
     return str(path)
 
 
-def pump(app: QApplication, ticks: int = 14) -> None:
+def pump(app: QApplication, ticks: int = 16) -> None:
     for _ in range(ticks):
         app.processEvents()
 
@@ -58,7 +59,7 @@ def main():
     app.setStyleSheet(get_stylesheet("cyber_nebula"))
     app_icon = QIcon(str(ico))
 
-    db = GameDatabase(Path(tmp_data.name) / "demo_v21.db")
+    db = GameDatabase(Path(tmp_data.name) / "demo_v002.db")
     for dl in [
         GameLauncherApp(name="Steam", category="store", executable_path=r"C:\Steam\steam.exe", accent_color="#38BDF8", is_pinned=True, launch_count=24),
         GameLauncherApp(name="Riot Client", category="client", executable_path=r"D:\Riot\RiotClientServices.exe", accent_color="#F43F5E", is_pinned=True, launch_count=41),
@@ -68,34 +69,48 @@ def main():
         db.add_launcher(dl)
 
     bright_gta = make_bright_cover(COVERS_DIR / "gta_bright.jpg")
-    fake_fist_icon = ""
-
-    real_titles = [
-        Game(title="Grand Theft Auto V Legacy", platform="steam", external_id="271590", launch_type="uri", executable_path="steam://rungameid/271590", cover_path=bright_gta),
-        Game(title="Liên Minh Huyền Thoại", platform="riot", external_id="league_of_legends.live", launch_type="exe", executable_path=r"D:\Riot Games\Riot Client\RiotClientServices.exe", icon_path=fake_fist_icon),
-        Game(title="Liên Minh Huyền Thoại (PBE)", platform="riot", external_id="league_of_legends.pbe", launch_type="exe", executable_path=r"D:\Riot Games\Riot Client\RiotClientServices.exe", icon_path=fake_fist_icon),
-        Game(title="Teamfighttactics", platform="riot", external_id="teamfighttactics.live", launch_type="exe", executable_path=r"D:\Riot Games\Riot Client\RiotClientServices.exe", icon_path=fake_fist_icon),
-        Game(title="Teamfighttactics (PBE)", platform="riot", external_id="teamfighttactics.pbe", launch_type="exe", executable_path=r"D:\Riot Games\Riot Client\RiotClientServices.exe", icon_path=fake_fist_icon),
-        Game(title="VALORANT", platform="riot", external_id="valorant.live", launch_type="exe", executable_path=r"D:\Riot Games\Riot Client\RiotClientServices.exe", icon_path=fake_fist_icon),
-    ]
-    for g in real_titles:
-        db.add_game(g)
+    db.add_game(Game(title="Grand Theft Auto V Legacy", platform="steam", external_id="271590", launch_type="uri", executable_path="steam://rungameid/271590", cover_path=bright_gta, is_favorite=True, rating=5))
+    db.add_game(Game(title="Liên Minh Huyền Thoại", platform="riot", external_id="league_of_legends.live", launch_type="exe", executable_path=r"D:\Riot Games\Riot Client\RiotClientServices.exe", is_favorite=True, rating=5))
+    db.add_game(Game(title="Liên Minh Huyền Thoại (PBE)", platform="riot", external_id="league_of_legends.pbe", launch_type="exe", executable_path=r"D:\Riot Games\Riot Client\RiotClientServices.exe"))
+    db.add_game(Game(title="Đấu Trường Chân Lý", platform="riot", external_id="teamfighttactics.live", launch_type="exe", executable_path=r"D:\Riot Games\Riot Client\RiotClientServices.exe"))
+    db.add_game(Game(title="Đấu Trường Chân Lý (PBE)", platform="riot", external_id="teamfighttactics.pbe", launch_type="exe", executable_path=r"D:\Riot Games\Riot Client\RiotClientServices.exe"))
+    db.add_game(Game(title="VALORANT", platform="riot", external_id="valorant.live", launch_type="exe", executable_path=r"D:\Riot Games\Riot Client\RiotClientServices.exe"))
+    for i in range(1, 25):
+        db.add_game(Game(title=f"Game Demo #{i}", platform="steam" if i % 2 == 0 else "epic", executable_path=rf"C:\Games\G{i}.exe"))
 
     win = MainWindow(db, app_icon=app_icon)
     win.resize(1360, 820)
     win.show()
-    pump(app, 18)
-    win.grab().save(str(OUT_DIR / "ui_v21_real_titles_medium.png"))
+    win._select_game(1)
+    pump(app, 24)
+    # Force synchronous cache warmup so offscreen grab shows the cover image immediately
+    from nexus.pixmap_cache import get_pixmap_cache
+    get_pixmap_cache().get_sync(bright_gta, 184, 276)
+    win.grid_view.viewport().update()
+    pump(app, 12)
+    win.grab().save(str(OUT_DIR / "ui_v002_virtual_grid.png"))
 
-    win._on_card_size_changed("small")
-    pump(app, 14)
-    win.grab().save(str(OUT_DIR / "ui_v21_real_titles_small.png"))
+    win._open_quick_palette()
+    pump(app, 12)
+    win.quick_palette.grab().save(str(OUT_DIR / "ui_v002_quick_palette.png"))
+    win.quick_palette.hide()
 
-    win.monitor.stop()
-    win.close()
-    db.close()
+    sd_perf = SettingsDialog(db, initial_tab=1, parent=win)
+    sd_perf.show()
+    pump(app, 10)
+    sd_perf.grab().save(str(OUT_DIR / "ui_v002_settings_perf.png"))
+    sd_perf.close()
+
+    sd_cloud = SettingsDialog(db, initial_tab=2, parent=win)
+    sd_cloud.show()
+    pump(app, 10)
+    sd_cloud.grab().save(str(OUT_DIR / "ui_v002_settings_cloud.png"))
+    sd_cloud.close()
+
+    win._force_quit = True
+    win._cleanup_resources()
     tmp_data.cleanup()
-    print("Rendered v2.1 screenshots to:", OUT_DIR)
+    print("Rendered v0.0.2 screenshots to:", OUT_DIR)
 
 
 if __name__ == "__main__":

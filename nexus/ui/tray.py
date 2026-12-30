@@ -9,6 +9,7 @@ from ..models import Game, GameLauncherApp
 
 class TrayController(QObject):
     show_requested = pyqtSignal()
+    palette_requested = pyqtSignal()
     scan_requested = pyqtSignal()
     launch_game_requested = pyqtSignal(int)
     launch_launcher_requested = pyqtSignal(int)
@@ -23,6 +24,10 @@ class TrayController(QObject):
         act_open = QAction("Mở Nexus Launcher", self._menu)
         act_open.triggered.connect(self.show_requested.emit)
         self._menu.addAction(act_open)
+
+        act_pal = QAction("Tìm nhanh (Alt+Space)", self._menu)
+        act_pal.triggered.connect(self.palette_requested.emit)
+        self._menu.addAction(act_pal)
 
         self._recent_menu = QMenu("Chơi gần đây", self._menu)
         self._menu.addMenu(self._recent_menu)
