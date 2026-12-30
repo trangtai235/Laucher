@@ -25,7 +25,7 @@ from PyQt5.QtWidgets import (
     QWidget,
 )
 
-from .. import APP_NAME
+from .. import APP_NAME, APP_VERSION
 from ..artwork_fetcher import download_artwork, search_game_artwork
 from ..config import COVERS_DIR, HEROES_DIR, ICONS_DIR, get_platform_info
 from ..database import GameDatabase
@@ -35,6 +35,7 @@ from ..models import FilterState, Game, GameLauncherApp
 from ..monitor import SystemMonitor
 from ..scanners.launchers import scan_installed_launchers
 from ..scanners.riot import find_riot_game_icon_exe
+from ..updater import ReleaseInfo, check_latest_release, is_newer_version
 from ..utils import (
     clean_game_title,
     normalize_search_text,
@@ -48,6 +49,7 @@ from .dialogs.launcher_editor import LauncherEditorDialog
 from .dialogs.random_dialog import RandomPickerDialog
 from .dialogs.scanner_dialog import ScannerDialog
 from .dialogs.settings_dialog import SettingsDialog
+from .dialogs.update_dialog import UpdateDialog
 from .flow_layout import FlowLayout
 from .theme import get_current_theme, get_current_theme_name, get_stylesheet, set_current_theme
 from .tray import TrayController
@@ -109,6 +111,18 @@ class _LauncherScanWorker(QThread):
             self.finished_scan.emit([])
 
 
+class _UpdateCheckWorker(QThread):
+    found_newer = pyqtSignal(object)  # ReleaseInfo
+
+    def run(self):
+        try:
+            info = check_latest_release(timeout=6.0)
+            if info and is_newer_version(info.version, APP_VERSION):
+                self.found_newer.emit(info)
+        except Exception:
+            pass
+
+
 class _Toast(QLabel):
     def __init__(self, parent: QWidget):
         super().__init__(parent)
@@ -153,6 +167,14 @@ class MainWindow(QMainWindow):
         self._rows_by_id: dict[int, GameListRow] = {}
         self._art_worker: Optional[_AutoArtWorker] = None
         self._launcher_scan_worker: Optional[_LauncherScanWorker] = None
+        self._update_check_worker: Optional[_UpdateCheckWorker] = None
+        self._latest_release: Optional[ReleaseInfo] = None
+
+        self._search_timer = QTimer(self)
+        self._search_timer.setSingleShot(True)
+        self._search_timer.setInterval(120)
+        self._search_timer.timeout.connect(self._flush_search_filter)
+        self._pending_query = ""
 
         self._view_mode = str(self.db.get_setting("view_mode", "grid"))
         self._card_size = str(self.db.get_setting("card_size", "medium"))
@@ -199,6 +221,8 @@ class MainWindow(QMainWindow):
 
         if os.environ.get("NEXUS_NO_AUTO_FETCH") != "1":
             QTimer.singleShot(900, self._auto_fetch_on_startup)
+            if self.db.get_setting("auto_check_updates", True):
+                QTimer.singleShot(2500, self._check_updates_silently)
 
     def _build_ui(self) -> None:
         central = QWidget()
@@ -226,6 +250,7 @@ class MainWindow(QMainWindow):
         self.topbar.random_clicked.connect(self._open_random_picker)
         self.topbar.scan_clicked.connect(self._open_scanner)
         self.topbar.add_clicked.connect(self._open_add_game)
+        self.topbar.update_clicked.connect(self._open_update_dialog)
         center_col.addWidget(self.topbar)
 
         # Quick Launchers Dock
@@ -717,7 +742,15 @@ class MainWindow(QMainWindow):
         self._apply_filter_and_render()
 
     def _on_search_changed(self, text: str) -> None:
-        self._filter.query = text
+        self._pending_query = text
+        if not text:
+            self._search_timer.stop()
+            self._flush_search_filter()
+        else:
+            self._search_timer.start()
+
+    def _flush_search_filter(self) -> None:
+        self._filter.query = self._pending_query
         if self._filter.collection == "launchers":
             self._filter.collection = "all"
             self.sidebar.select_collection("all")
@@ -1126,8 +1159,26 @@ class MainWindow(QMainWindow):
         dlg = SettingsDialog(self.db, self)
         dlg.library_changed.connect(self.reload_library)
         dlg.theme_changed.connect(self.apply_theme)
+        dlg.check_updates_requested.connect(self._open_update_dialog)
         dlg.exec_()
         self._apply_filter_and_render()
+
+    def _check_updates_silently(self) -> None:
+        if self._update_check_worker and self._update_check_worker.isRunning():
+            return
+        self._update_check_worker = _UpdateCheckWorker()
+        self._update_check_worker.found_newer.connect(self._on_update_found)
+        self._update_check_worker.start()
+
+    def _on_update_found(self, info: ReleaseInfo) -> None:
+        self._latest_release = info
+        self.topbar.show_update_available(info.version)
+        self.show_toast(f"Có bản cập nhật mới v{info.version} trên GitHub! Bấm nút 'Cập nhật' ở góc trên.", "info", 4500)
+
+    def _open_update_dialog(self) -> None:
+        dlg = UpdateDialog(release_info=self._latest_release, auto_check=(self._latest_release is None), parent=self)
+        dlg.restart_requested.connect(self._quit_app)
+        dlg.exec_()
 
     # ---------- Drag & Drop ----------
     def dragEnterEvent(self, event: QDragEnterEvent):
@@ -1269,6 +1320,17 @@ class MainWindow(QMainWindow):
         self.tray.hide()
         self.db.close()
         QApplication.quit()
+
+    def hideEvent(self, event):
+        super().hideEvent(event)
+        # Pause psutil hardware polling while hidden in System Tray for zero idle CPU usage
+        if hasattr(self, "monitor"):
+            self.monitor.stop()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if hasattr(self, "monitor"):
+            self.monitor.start()
 
     def closeEvent(self, event):
         if (

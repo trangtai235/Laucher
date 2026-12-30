@@ -17,6 +17,7 @@ from PyQt5.QtWidgets import (
     QVBoxLayout,
 )
 
+from ... import APP_VERSION
 from ...artwork_fetcher import download_artwork, search_game_artwork
 from ...config import APP_ROOT, ASSETS_DIR, COVERS_DIR, HEROES_DIR
 from ...database import GameDatabase
@@ -70,6 +71,7 @@ class _BatchArtworkWorker(QThread):
 class SettingsDialog(QDialog):
     library_changed = pyqtSignal()
     theme_changed = pyqtSignal(str)
+    check_updates_requested = pyqtSignal()
 
     def __init__(self, db: GameDatabase, parent=None):
         super().__init__(parent)
@@ -117,6 +119,10 @@ class SettingsDialog(QDialog):
         self.chk_launcher_dock.setChecked(bool(self.db.get_setting("show_launcher_dock", True)))
         bl.addWidget(self.chk_launcher_dock)
 
+        self.chk_auto_update = QCheckBox("Tự động kiểm tra bản cập nhật mới từ GitHub khi mở app")
+        self.chk_auto_update.setChecked(bool(self.db.get_setting("auto_check_updates", True)))
+        bl.addWidget(self.chk_auto_update)
+
         theme_row = QHBoxLayout()
         tlbl = QLabel("Tông màu giao diện:")
         tlbl.setStyleSheet("font-size: 13px; color: #F1F5F9;")
@@ -132,20 +138,26 @@ class SettingsDialog(QDialog):
 
         layout.addWidget(beh_card)
 
-        # Quick Desktop Shortcut card
+        # Quick Desktop Shortcut + Version Updates card
         sc_card = QFrame()
         sc_card.setObjectName("MonitorCard")
         sl = QHBoxLayout(sc_card)
-        sl.setContentsMargins(16, 14, 16, 14)
+        sl.setContentsMargins(16, 12, 16, 12)
         sl_text = QVBoxLayout()
-        st = QLabel("LỐI TẮT TRÊN DESKTOP")
+        st = QLabel(f"LỐI TẮT & PHIÊN BẢN (v{APP_VERSION})")
         st.setStyleSheet("font-size: 11px; font-weight: 700; color: #64748B; letter-spacing: 0.6px;")
-        sd = QLabel("Tạo biểu tượng Nexus Game Launcher ngoài màn hình chính để mở nhanh 1 chạm.")
+        sd = QLabel("Tạo biểu tượng ngoài Desktop hoặc kiểm tra bản Release mới nhất từ GitHub.")
         sd.setWordWrap(True)
         sd.setStyleSheet("font-size: 12px; color: #CBD5E1;")
         sl_text.addWidget(st)
         sl_text.addWidget(sd)
         sl.addLayout(sl_text, 1)
+
+        btn_check_upd = QPushButton("Kiểm tra cập nhật")
+        btn_check_upd.setObjectName("SecondaryButton")
+        btn_check_upd.setCursor(Qt.PointingHandCursor)
+        btn_check_upd.clicked.connect(self.check_updates_requested.emit)
+        sl.addWidget(btn_check_upd)
 
         btn_shortcut = QPushButton("Tạo lối tắt Desktop")
         btn_shortcut.setObjectName("AccentButton")
@@ -299,6 +311,7 @@ class SettingsDialog(QDialog):
         self.db.set_setting("close_to_tray", self.chk_close_tray.isChecked())
         self.db.set_setting("auto_scan_on_startup", self.chk_auto_scan.isChecked())
         self.db.set_setting("show_launcher_dock", self.chk_launcher_dock.isChecked())
+        self.db.set_setting("auto_check_updates", self.chk_auto_update.isChecked())
         chosen_theme = str(self.theme_combo.currentData())
         self.db.set_setting("theme_name", chosen_theme)
         self.theme_changed.emit(chosen_theme)

@@ -41,6 +41,7 @@ class TopBar(QWidget):
     random_clicked = pyqtSignal()
     scan_clicked = pyqtSignal()
     add_clicked = pyqtSignal()
+    update_clicked = pyqtSignal()
 
     def __init__(self, sort_by: str = "recent", theme_name: str = "cyber_nebula", parent=None):
         super().__init__(parent)
@@ -103,6 +104,15 @@ class TopBar(QWidget):
         btn_scan.clicked.connect(self.scan_clicked.emit)
         layout.addWidget(btn_scan)
 
+        # Hidden-by-default update pill (shown when a newer GitHub Release is detected)
+        self._btn_update = QPushButton("Có bản mới")
+        self._btn_update.setObjectName("PlayButton")
+        self._btn_update.setStyleSheet("padding: 6px 12px; font-size: 12px; font-weight: 700; border-radius: 9px;")
+        self._btn_update.setCursor(Qt.PointingHandCursor)
+        self._btn_update.clicked.connect(self.update_clicked.emit)
+        self._btn_update.hide()
+        layout.addWidget(self._btn_update)
+
         btn_add = QPushButton("+ Thêm game")
         btn_add.setObjectName("AccentButton")
         btn_add.setToolTip("Thêm game thủ công (Ctrl+N)")
@@ -120,3 +130,11 @@ class TopBar(QWidget):
             self.theme_combo.blockSignals(True)
             self.theme_combo.setCurrentIndex(idx)
             self.theme_combo.blockSignals(False)
+
+    def show_update_available(self, version: str) -> None:
+        self._btn_update.setText(f"Cập nhật v{version}")
+        self._btn_update.setToolTip(f"Phiên bản mới v{version} đã sẵn sàng trên GitHub Releases")
+        self._btn_update.show()
+
+    def hide_update_available(self) -> None:
+        self._btn_update.hide()

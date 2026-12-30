@@ -264,17 +264,28 @@ def get_pythonw_path() -> Path:
 
 
 def create_desktop_shortcut(app_root: Path, icon_path: Path) -> tuple[bool, str]:
-    main_py = app_root / "main.py"
-    pythonw = get_pythonw_path()
+    is_frozen = bool(getattr(sys, "frozen", False))
+    if is_frozen:
+        exe_path = Path(sys.executable).resolve()
+        target_path = str(exe_path)
+        arguments = ""
+        work_dir = str(exe_path.parent)
+    else:
+        main_py = app_root / "main.py"
+        pythonw = get_pythonw_path()
+        target_path = str(pythonw)
+        arguments = f'"{_ps_single_quote(str(main_py))}"'
+        work_dir = str(app_root)
+
     ps_script = (
         "$ErrorActionPreference='Stop'; "
         "$desktop = [Environment]::GetFolderPath('Desktop'); "
         "$lnkPath = Join-Path $desktop 'Nexus Game Launcher.lnk'; "
         "$shell = New-Object -ComObject WScript.Shell; "
         "$sc = $shell.CreateShortcut($lnkPath); "
-        f"$sc.TargetPath = '{_ps_single_quote(str(pythonw))}'; "
-        f"$sc.Arguments = '\"{_ps_single_quote(str(main_py))}\"'; "
-        f"$sc.WorkingDirectory = '{_ps_single_quote(str(app_root))}'; "
+        f"$sc.TargetPath = '{_ps_single_quote(target_path)}'; "
+        f"$sc.Arguments = '{arguments}'; "
+        f"$sc.WorkingDirectory = '{_ps_single_quote(work_dir)}'; "
         f"$sc.IconLocation = '{_ps_single_quote(str(icon_path))},0'; "
         "$sc.Description = 'Nexus Game Launcher - Quản lý trò chơi trên laptop'; "
         "$sc.Save(); "
@@ -316,9 +327,13 @@ def set_windows_startup(enabled: bool, app_root: Path) -> tuple[bool, str]:
             winreg.HKEY_CURRENT_USER, RUN_KEY_PATH, 0, winreg.KEY_SET_VALUE
         ) as key:
             if enabled:
-                pythonw = get_pythonw_path()
-                main_py = app_root / "main.py"
-                cmd = f'"{pythonw}" "{main_py}" --minimized'
+                if getattr(sys, "frozen", False):
+                    exe_path = Path(sys.executable).resolve()
+                    cmd = f'"{exe_path}" --minimized'
+                else:
+                    pythonw = get_pythonw_path()
+                    main_py = app_root / "main.py"
+                    cmd = f'"{pythonw}" "{main_py}" --minimized'
                 winreg.SetValueEx(key, RUN_VALUE_NAME, 0, winreg.REG_SZ, cmd)
                 return True, "Đã bật tự khởi động cùng Windows."
             else:

@@ -13,7 +13,7 @@ from nexus.ui.main_window import MainWindow
 from nexus.ui.theme import get_stylesheet
 from nexus.utils import ensure_app_icons
 
-SINGLE_INSTANCE_KEY = "NexusGameLauncher_LocalIPC_v2_1"
+SINGLE_INSTANCE_KEY = "NexusGameLauncher_LocalIPC_v2_2"
 
 
 def main() -> int:

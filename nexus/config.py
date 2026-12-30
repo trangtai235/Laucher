@@ -1,13 +1,26 @@
 import os
+import sys
 from pathlib import Path
 
-APP_ROOT = Path(__file__).resolve().parent.parent
+IS_FROZEN = bool(getattr(sys, "frozen", False))
+
+if IS_FROZEN:
+    APP_ROOT = Path(sys.executable).resolve().parent
+    BUNDLE_DIR = Path(getattr(sys, "_MEIPASS", APP_ROOT))
+    IS_PORTABLE = (APP_ROOT / "portable.flag").is_file()
+else:
+    APP_ROOT = Path(__file__).resolve().parent.parent
+    BUNDLE_DIR = APP_ROOT
+    IS_PORTABLE = False
 
 
 def get_data_dir() -> Path:
     env_dir = os.environ.get("NEXUS_DATA_DIR")
     if env_dir:
         return Path(env_dir)
+    if IS_FROZEN and not IS_PORTABLE:
+        local_app = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+        return Path(local_app) / "NexusGameLauncher" / "data"
     return APP_ROOT / "data"
 
 
@@ -127,6 +140,7 @@ DEFAULT_SETTINGS = {
     "show_hidden": False,
     "theme_name": "cyber_nebula",
     "show_launcher_dock": True,
+    "auto_check_updates": True,
 }
 
 CARD_SIZES = {
