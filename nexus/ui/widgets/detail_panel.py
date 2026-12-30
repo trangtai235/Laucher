@@ -140,6 +140,8 @@ class DetailPanel(QWidget):
     extras_requested = pyqtSignal(int)          # game_id (saves & screenshots)
     pin_toggled = pyqtSignal(int)               # game_id (pin to top)
     artwork_file_dropped = pyqtSignal(int, str) # game_id, local image path
+    locate_exe_requested = pyqtSignal(int)      # game_id (missing exe on this PC)
+    scan_missing_requested = pyqtSignal()
 
     _DROP_IMG_EXTS = (".jpg", ".jpeg", ".png", ".webp", ".bmp")
 
@@ -236,6 +238,36 @@ class DetailPanel(QWidget):
         self._profile_lbl.setStyleSheet("font-size: 11px; color: #38BDF8; font-weight: 600;")
         self._profile_lbl.hide()
         inner.addWidget(self._profile_lbl)
+
+        # Missing executable banner (for games synced from another PC)
+        self._missing_box = QFrame()
+        self._missing_box.setStyleSheet(
+            "QFrame { background-color: rgba(245,158,11,0.14); border: 1px solid rgba(245,158,11,0.5); border-radius: 8px; }"
+        )
+        mbl = QVBoxLayout(self._missing_box)
+        mbl.setContentsMargins(9, 7, 9, 7)
+        mbl.setSpacing(5)
+        mb_lbl = QLabel("Chưa cài trên máy này (không thấy file chạy)")
+        mb_lbl.setWordWrap(True)
+        mb_lbl.setStyleSheet("font-size: 11px; font-weight: 700; color: #FCD34D; border: none; background: transparent;")
+        mbl.addWidget(mb_lbl)
+        mb_row = QHBoxLayout()
+        mb_row.setSpacing(6)
+        b_loc = QPushButton("Chọn .exe...")
+        b_loc.setFixedHeight(24)
+        b_loc.setStyleSheet("padding: 1px 8px; font-size: 10px;")
+        b_loc.setCursor(Qt.PointingHandCursor)
+        b_loc.clicked.connect(lambda: self._game and self._game.id and self.locate_exe_requested.emit(self._game.id))
+        b_scan = QPushButton("Quét máy")
+        b_scan.setFixedHeight(24)
+        b_scan.setStyleSheet("padding: 1px 8px; font-size: 10px;")
+        b_scan.setCursor(Qt.PointingHandCursor)
+        b_scan.clicked.connect(self.scan_missing_requested.emit)
+        mb_row.addWidget(b_loc, 1)
+        mb_row.addWidget(b_scan, 1)
+        mbl.addLayout(mb_row)
+        self._missing_box.hide()
+        inner.addWidget(self._missing_box)
 
         # 3-column stats strip
         stats_row = QHBoxLayout()
@@ -420,6 +452,10 @@ class DetailPanel(QWidget):
         )
         self._update_status_btn(game.completion_status)
         self._update_profile_lbl(game)
+        ltype = (game.launch_type or "exe").lower()
+        exe_str = (game.executable_path or "").strip()
+        is_missing = ltype in ("exe", "lnk") and (not exe_str or not Path(exe_str).is_file())
+        self._missing_box.setVisible(is_missing)
 
         self._update_play_btn()
         self._stat_time[1].setText(format_playtime(game.total_playtime_seconds))

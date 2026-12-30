@@ -50,6 +50,56 @@ ACCOUNT_AVATAR_COLORS = [
     "#06B6D4",
 ]
 
+AVATAR_FRAMES = [
+    {"key": "none", "label": "Không khung", "colors": []},
+    {"key": "neon_cyan", "label": "Neon Cyan", "colors": ["#38BDF8", "#0EA5E9"]},
+    {"key": "cyber_gradient", "label": "Cyber Gradient", "colors": ["#38BDF8", "#8B5CF6"]},
+    {"key": "gold_pro", "label": "Gold Pro", "colors": ["#FDE047", "#F59E0B"]},
+    {"key": "crimson_fire", "label": "Crimson Fire", "colors": ["#F43F5E", "#FB923C"]},
+    {"key": "emerald_pulse", "label": "Emerald Pulse", "colors": ["#34D399", "#059669"]},
+    {"key": "rainbow_prism", "label": "Rainbow Prism", "colors": ["#38BDF8", "#A78BFA", "#EC4899", "#F59E0B", "#34D399"]},
+]
+
+AVATAR_PRESETS = [
+    ("", "Chữ cái đầu"),
+    ("controller", "Tay cầm"),
+    ("crown", "Vương miện"),
+    ("bolt", "Tia sét"),
+    ("star", "Ngôi sao"),
+    ("shield", "Khiên"),
+    ("flame", "Ngọn lửa"),
+    ("sword", "Thanh kiếm"),
+    ("diamond", "Kim cương"),
+    ("cat", "Mèo"),
+    ("rocket", "Tên lửa"),
+    ("headset", "Tai nghe"),
+]
+
+PRESENCE_MODES = {
+    "online": {
+        "label": "Trực tuyến",
+        "color": "#22C55E",
+        "desc": "Hiển thị đang online và game đang chơi (nếu bật).",
+    },
+    "away": {
+        "label": "Tạm vắng",
+        "color": "#F59E0B",
+        "desc": "Cho bạn bè biết bạn tạm rời bàn phím.",
+    },
+    "busy": {
+        "label": "Đang bận",
+        "color": "#EF4444",
+        "desc": "Tự tắt thông báo chat để tập trung chơi game.",
+    },
+    "invisible": {
+        "label": "Ẩn trạng thái",
+        "color": "#64748B",
+        "desc": "Hoàn toàn Offline với bạn bè & API (vẫn chat được).",
+    },
+}
+
+OAUTH_CALLBACK_PREFERRED_PORT = 54391
+
 PLATFORMS = {
     "steam": {
         "label": "Steam",
@@ -217,13 +267,23 @@ DEFAULT_SETTINGS = {
     "last_section_value": "all",
     "play_reminder_minutes": 0,
     "account_display_name": "",
+    "account_friend_code": "",
     "account_avatar_color": "#38BDF8",
     "account_avatar_path": "",
     "account_avatar_local": "",
+    "account_avatar_frame": "none",
+    "account_avatar_preset": "",
+    "account_google_avatar_url": "",
     "account_bio": "",
+    "account_presence_mode": "online",
+    "account_custom_status": "",
+    "account_show_playing_game": True,
+    "account_profile_updated_at": "",
     "account_auto_sync": True,
+    "social_notifications_enabled": True,
     "device_id": "",
     "supabase_sync_hash": "",
+    "supabase_auth_provider": "email",
     "cloud_tombstones": {"games": [], "folders": [], "launchers": []},
     "supabase_email": "",
     "supabase_user_id": "",

@@ -306,7 +306,8 @@ class TestV020Accounts(unittest.TestCase):
             status_text="● Đã đồng bộ • Vừa xong",
         )
         self.assertEqual(sb._account_card._name_lbl.text(), "TaiPro")
-        self.assertEqual(sb._account_card._avatar_lbl.text(), "T")
+        self.assertIsNotNone(sb._account_card._avatar_lbl.pixmap())
+        self.assertFalse(sb._account_card._avatar_lbl.pixmap().isNull())
 
         dlg = SettingsDialog(self.db, initial_tab=2)
         dlg.show()

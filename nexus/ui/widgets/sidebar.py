@@ -1,8 +1,7 @@
-from pathlib import Path
 from typing import Optional
 
 from PyQt5.QtCore import Qt, pyqtSignal
-from PyQt5.QtGui import QPainter, QPainterPath, QPixmap
+from PyQt5.QtGui import QPixmap
 from PyQt5.QtWidgets import (
     QAction,
     QFrame,
@@ -17,8 +16,9 @@ from PyQt5.QtWidgets import (
 )
 
 from ... import APP_VERSION
-from ...config import ASSETS_DIR, get_platform_info
+from ...config import ASSETS_DIR, PRESENCE_MODES, get_platform_info
 from ...models import GameFolder, SystemStats
+from ..avatar_utils import render_avatar_pixmap
 from ..theme import get_current_theme
 from .game_card import GAME_DRAG_MIME
 
@@ -140,63 +140,45 @@ class _NavButton(QPushButton):
     def set_count(self, count: int) -> None:
         self._count_lbl.setText(str(count))
 
-
-def _account_avatar_fg(hex_color: str) -> str:
-    h = (hex_color or "#38BDF8").lstrip("#")
-    if len(h) != 6:
-        return "#0B0F17"
-    try:
-        r, g, b = int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
-        lum = 0.299 * r + 0.587 * g + 0.114 * b
-        return "#08101A" if lum >= 150 else "#F8FAFC"
-    except ValueError:
-        return "#0B0F17"
-
-
-def _make_circular_avatar_pixmap(path_str: str, size: int = 32) -> Optional[QPixmap]:
-    if not path_str or not Path(path_str).is_file():
-        return None
-    src = QPixmap(path_str)
-    if src.isNull():
-        return None
-    w, h = src.width(), src.height()
-    side = min(w, h)
-    cropped = src.copy((w - side) // 2, (h - side) // 2, side, side).scaled(
-        size, size, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation
-    )
-    out = QPixmap(size, size)
-    out.fill(Qt.transparent)
-    p = QPainter(out)
-    p.setRenderHint(QPainter.Antialiasing, True)
-    p.setRenderHint(QPainter.SmoothPixmapTransform, True)
-    clip = QPainterPath()
-    clip.addEllipse(0, 0, size, size)
-    p.setClipPath(clip)
-    p.drawPixmap(0, 0, cropped)
-    p.end()
-    return out
+    def set_badge_alert(self, count: int) -> None:
+        n = max(0, int(count or 0))
+        self._count_lbl.setText(str(min(99, n)))
+        if n > 0:
+            self._count_lbl.setStyleSheet(
+                "background-color: #EF4444; color: #FFFFFF; border-radius: 10px; "
+                "font-size: 10px; font-weight: 800; padding: 0px 6px;"
+            )
+        else:
+            self._sync_text_color(self.isChecked())
 
 
 class _AccountCard(QPushButton):
+    presence_mode_selected = pyqtSignal(str)
+    custom_status_edit_requested = pyqtSignal()
+    copy_friend_code_requested = pyqtSignal()
+
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setObjectName("AccountCard")
         self.setCursor(Qt.PointingHandCursor)
-        self.setFixedHeight(50)
+        self.setFixedHeight(52)
         self._signed_in = False
         self._display_name = ""
         self._email = ""
         self._avatar_color = "#38BDF8"
         self._avatar_local_path = ""
+        self._avatar_frame = "none"
+        self._avatar_preset = ""
+        self._presence_mode = "online"
+        self._friend_code = ""
         self._status_text = ""
-        self._has_photo = False
 
         row = QHBoxLayout(self)
-        row.setContentsMargins(9, 0, 10, 0)
-        row.setSpacing(9)
+        row.setContentsMargins(8, 0, 8, 0)
+        row.setSpacing(8)
 
         self._avatar_lbl = QLabel("N")
-        self._avatar_lbl.setFixedSize(32, 32)
+        self._avatar_lbl.setFixedSize(36, 36)
         self._avatar_lbl.setAlignment(Qt.AlignCenter)
         self._avatar_lbl.setAttribute(Qt.WA_TransparentForMouseEvents)
         row.addWidget(self._avatar_lbl)
@@ -212,10 +194,38 @@ class _AccountCard(QPushButton):
         text_col.addWidget(self._sub_lbl)
         row.addLayout(text_col, 1)
 
+        self._status_btn = QPushButton("●")
+        self._status_btn.setFixedSize(22, 22)
+        self._status_btn.setCursor(Qt.PointingHandCursor)
+        self._status_btn.setToolTip("Đổi nhanh trạng thái Online / Vắng / Bận / Ẩn")
+        self._status_btn.clicked.connect(self._show_status_menu)
+        self._status_btn.hide()
+        row.addWidget(self._status_btn)
+
         self._chev_lbl = QLabel("›")
         self._chev_lbl.setAttribute(Qt.WA_TransparentForMouseEvents)
         row.addWidget(self._chev_lbl)
         self.refresh_theme()
+
+    def _show_status_menu(self) -> None:
+        menu = QMenu(self)
+        for key in ("online", "away", "busy", "invisible"):
+            info = PRESENCE_MODES[key]
+            act = QAction(info["label"], menu)
+            act.setCheckable(True)
+            act.setChecked(self._presence_mode == key)
+            act.triggered.connect(lambda checked=False, k=key: self.presence_mode_selected.emit(k))
+            menu.addAction(act)
+        menu.addSeparator()
+        a_msg = QAction("Sửa dòng trạng thái...", menu)
+        a_msg.triggered.connect(self.custom_status_edit_requested.emit)
+        menu.addAction(a_msg)
+        if self._friend_code:
+            safe_fc = self._friend_code.replace("&", "&&")
+            a_copy = QAction(f"Sao chép mã ({safe_fc})", menu)
+            a_copy.triggered.connect(self.copy_friend_code_requested.emit)
+            menu.addAction(a_copy)
+        menu.exec_(self._status_btn.mapToGlobal(self._status_btn.rect().bottomLeft()))
 
     def set_account_state(
         self,
@@ -225,33 +235,48 @@ class _AccountCard(QPushButton):
         avatar_color: str = "#38BDF8",
         status_text: str = "",
         avatar_local_path: str = "",
+        avatar_frame: str = "none",
+        avatar_preset: str = "",
+        presence_mode: str = "online",
+        friend_code: str = "",
     ) -> None:
         self._signed_in = bool(signed_in)
         self._display_name = (display_name or "").strip()
         self._email = (email or "").strip()
         self._avatar_color = (avatar_color or "#38BDF8").strip()
         self._avatar_local_path = (avatar_local_path or "").strip()
+        self._avatar_frame = (avatar_frame or "none").strip()
+        self._avatar_preset = (avatar_preset or "").strip()
+        self._presence_mode = presence_mode if presence_mode in PRESENCE_MODES else "online"
+        self._friend_code = (friend_code or "").strip()
         self._status_text = (status_text or "").strip()
-        self._has_photo = False
         if self._signed_in:
             shown = self._display_name or (self._email.split("@", 1)[0] if "@" in self._email else "Game thủ")
             self._name_lbl.setText(shown)
-            pm = _make_circular_avatar_pixmap(self._avatar_local_path, 32)
-            if pm is not None:
-                self._avatar_lbl.setPixmap(pm)
-                self._avatar_lbl.setText("")
-                self._has_photo = True
-            else:
-                self._avatar_lbl.clear()
-                self._avatar_lbl.setText((shown[:1] or "N").upper())
-            self._sub_lbl.setText(self._status_text or "● Đã đồng bộ")
-            tip = f"{shown} ({self._email})" if self._email else shown
+            pm = render_avatar_pixmap(
+                36,
+                display_name=shown,
+                avatar_color=self._avatar_color,
+                photo_path=self._avatar_local_path,
+                avatar_frame=self._avatar_frame,
+                avatar_preset=self._avatar_preset,
+                presence_dot=self._presence_mode,
+                dot_border_color=get_current_theme()["card"],
+            )
+            self._avatar_lbl.setPixmap(pm)
+            self._avatar_lbl.setText("")
+            self._avatar_lbl.setStyleSheet("background: transparent;")
+            mode_lbl = PRESENCE_MODES.get(self._presence_mode, PRESENCE_MODES["online"])["label"]
+            self._sub_lbl.setText(self._status_text or f"● {mode_lbl}")
+            self._status_btn.show()
+            tip = f"{shown} ({self._friend_code or self._email})" if (self._friend_code or self._email) else shown
             self.setToolTip(f"Tài khoản: {tip} — bấm để xem hồ sơ & đồng bộ")
         else:
             self._avatar_lbl.clear()
             self._name_lbl.setText("Đăng nhập Nexus")
             self._avatar_lbl.setText("N")
             self._sub_lbl.setText(self._status_text or "Chế độ Khách • Offline")
+            self._status_btn.hide()
             self.setToolTip("Đăng nhập hoặc đăng ký tài khoản Nexus để đồng bộ thư viện")
         self.refresh_theme()
 
@@ -264,25 +289,37 @@ class _AccountCard(QPushButton):
             f"border-color: {theme['accent']}; }}"
         )
         if self._signed_in:
-            if self._has_photo:
-                self._avatar_lbl.setStyleSheet("background: transparent; border-radius: 16px;")
-            else:
-                fg = _account_avatar_fg(self._avatar_color)
-                self._avatar_lbl.setStyleSheet(
-                    f"background-color: {self._avatar_color}; color: {fg}; "
-                    "border-radius: 16px; font-size: 13px; font-weight: 800;"
+            shown = self._display_name or "Game thủ"
+            self._avatar_lbl.setPixmap(
+                render_avatar_pixmap(
+                    36,
+                    display_name=shown,
+                    avatar_color=self._avatar_color,
+                    photo_path=self._avatar_local_path,
+                    avatar_frame=self._avatar_frame,
+                    avatar_preset=self._avatar_preset,
+                    presence_dot=self._presence_mode,
+                    dot_border_color=theme["card"],
                 )
+            )
+            self._avatar_lbl.setStyleSheet("background: transparent;")
             self._name_lbl.setStyleSheet(
                 f"background: transparent; color: {theme['text_primary']}; font-size: 12px; font-weight: 700;"
             )
-            sub_col = "#34D399" if "đồng bộ" in self._sub_lbl.text().lower() else theme["accent"]
+            pcol = PRESENCE_MODES.get(self._presence_mode, PRESENCE_MODES["online"])["color"]
+            sub_col = "#34D399" if "đồng bộ" in self._sub_lbl.text().lower() else pcol
             self._sub_lbl.setStyleSheet(
                 f"background: transparent; color: {sub_col}; font-size: 10px; font-weight: 600;"
+            )
+            self._status_btn.setStyleSheet(
+                f"QPushButton {{ background: transparent; border: 1px solid {theme['border']}; "
+                f"border-radius: 11px; color: {pcol}; font-size: 11px; padding: 0px; }}"
+                f"QPushButton:hover {{ border-color: {pcol}; background-color: {theme['card_hover']}; }}"
             )
         else:
             self._avatar_lbl.setStyleSheet(
                 f"background-color: {theme['bg']}; color: {theme['text_muted']}; "
-                f"border: 1px solid {theme['border']}; border-radius: 16px; font-size: 13px; font-weight: 800;"
+                f"border: 1px solid {theme['border']}; border-radius: 18px; font-size: 13px; font-weight: 800;"
             )
             self._name_lbl.setStyleSheet(
                 f"background: transparent; color: {theme['text_primary']}; font-size: 12px; font-weight: 700;"
@@ -298,6 +335,9 @@ class _AccountCard(QPushButton):
 class Sidebar(QWidget):
     filter_changed = pyqtSignal(str, object)  # kind ('collection'|'folder'|'platform'|'tag'), value
     account_clicked = pyqtSignal()
+    presence_mode_changed = pyqtSignal(str)
+    custom_status_edit_requested = pyqtSignal()
+    copy_friend_code_requested = pyqtSignal()
     settings_clicked = pyqtSignal()
     update_clicked = pyqtSignal()
     create_folder_clicked = pyqtSignal()
@@ -361,6 +401,9 @@ class Sidebar(QWidget):
         # Compact Account Profile Card (opens AccountDialog)
         self._account_card = _AccountCard()
         self._account_card.clicked.connect(self.account_clicked.emit)
+        self._account_card.presence_mode_selected.connect(self.presence_mode_changed.emit)
+        self._account_card.custom_status_edit_requested.connect(self.custom_status_edit_requested.emit)
+        self._account_card.copy_friend_code_requested.connect(self.copy_friend_code_requested.emit)
         root.addWidget(self._account_card)
 
         self._account_divider = QFrame()
@@ -392,6 +435,7 @@ class Sidebar(QWidget):
         self._btn_hidden = self._make_btn("Game đã ẩn", "collection", "hidden", "#64748B")
         self._btn_launchers = self._make_btn("Trình khởi chạy", "collection", "launchers", "#A78BFA")
         self._btn_stats = self._make_btn("Thống kê", "collection", "stats", "#34D399")
+        self._btn_friends = self._make_btn("Bạn bè & Chat", "collection", "friends", "#38BDF8")
         self._btn_running.hide()
         self._btn_hidden.hide()
         self._btn_all.setChecked(True)
@@ -866,6 +910,9 @@ class Sidebar(QWidget):
             self._btn_update.setToolTip(f"Phiên bản hiện tại v{APP_VERSION} — bấm để kiểm tra bản mới")
         self._sync_update_style()
 
+    def set_social_badge(self, count: int) -> None:
+        self._btn_friends.set_badge_alert(count)
+
     def update_account_ui(
         self,
         signed_in: bool,
@@ -874,6 +921,10 @@ class Sidebar(QWidget):
         avatar_color: str = "#38BDF8",
         status_text: str = "",
         avatar_local_path: str = "",
+        avatar_frame: str = "none",
+        avatar_preset: str = "",
+        presence_mode: str = "online",
+        friend_code: str = "",
     ) -> None:
         self._account_card.set_account_state(
             signed_in=signed_in,
@@ -882,6 +933,10 @@ class Sidebar(QWidget):
             avatar_color=avatar_color,
             status_text=status_text,
             avatar_local_path=avatar_local_path,
+            avatar_frame=avatar_frame,
+            avatar_preset=avatar_preset,
+            presence_mode=presence_mode,
+            friend_code=friend_code,
         )
 
     def refresh_theme(self) -> None:
@@ -906,6 +961,7 @@ class Sidebar(QWidget):
             "hidden": self._btn_hidden,
             "launchers": self._btn_launchers,
             "stats": self._btn_stats,
+            "friends": self._btn_friends,
         }
         target = mapping.get(collection, self._btn_all)
         for b in self._buttons:

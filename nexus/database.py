@@ -12,6 +12,8 @@ _SENSITIVE_SETTING_KEYS = {
     "supabase_access_token",
     "supabase_refresh_token",
     "supabase_expires_at",
+    "supabase_auth_provider",
+    "account_profile_updated_at",
     "supabase_key",
     "supabase_url",
     "device_id",

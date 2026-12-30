@@ -184,6 +184,12 @@ class SettingsDialog(QDialog):
         self.chk_discord_rpc.setChecked(bool(self.db.get_setting("discord_rpc_enabled", True)))
         bl.addWidget(self.chk_discord_rpc)
 
+        self.chk_social_notif = QCheckBox(
+            "Thông báo tin nhắn && lời mời kết bạn ở khay hệ thống (tự tắt khi Đang bận / đang chơi)"
+        )
+        self.chk_social_notif.setChecked(bool(self.db.get_setting("social_notifications_enabled", True)))
+        bl.addWidget(self.chk_social_notif)
+
         theme_row = QHBoxLayout()
         tlbl = QLabel("Tông màu giao diện:")
         self.theme_combo = QComboBox()
@@ -707,6 +713,7 @@ class SettingsDialog(QDialog):
         self.db.set_setting("auto_check_updates", self.chk_auto_update.isChecked())
         self.db.set_setting("show_continue_banner", self.chk_continue_banner.isChecked())
         self.db.set_setting("discord_rpc_enabled", self.chk_discord_rpc.isChecked())
+        self.db.set_setting("social_notifications_enabled", self.chk_social_notif.isChecked())
 
         chosen_theme = str(self.theme_combo.currentData())
         self.db.set_setting("theme_name", chosen_theme)

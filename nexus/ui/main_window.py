@@ -212,6 +212,72 @@ class _AccountSyncWorker(QThread):
                 client.close()
 
 
+class _PresenceWorker(QThread):
+    done = pyqtSignal(bool, str)
+
+    def __init__(
+        self,
+        db: GameDatabase,
+        action: str = "heartbeat",
+        presence_mode: str = "",
+        custom_status: Optional[str] = None,
+        current_game: str = "",
+        gamer_level: int = 1,
+    ):
+        super().__init__()
+        self._db = db
+        self._action = action
+        self._presence_mode = presence_mode
+        self._custom_status = custom_status
+        self._current_game = current_game
+        self._gamer_level = gamer_level
+
+    def run(self):
+        from ..social_sync import SocialSyncClient
+
+        client = SocialSyncClient()
+        try:
+            if self._action == "set_status":
+                ok, msg = client.set_presence_status(
+                    self._db,
+                    self._presence_mode,
+                    custom_status=self._custom_status,
+                    current_game=self._current_game,
+                )
+                self.done.emit(ok, msg)
+            else:
+                ok = client.send_heartbeat(
+                    self._db, current_game=self._current_game, gamer_level=self._gamer_level
+                )
+                self.done.emit(ok, "")
+        except Exception as exc:
+            self.done.emit(False, str(exc))
+        finally:
+            client.close()
+
+
+class _SocialPollWorker(QThread):
+    snapshot_ready = pyqtSignal(bool, object)
+
+    def __init__(self, db: GameDatabase):
+        super().__init__()
+        self._db = db
+
+    def run(self):
+        from ..social_sync import SocialSyncClient
+
+        client = SocialSyncClient()
+        try:
+            ok, _, snap = client.fetch_social_snapshot(self._db)
+            if ok:
+                client.prune_old_own_messages(self._db, days=90)
+            self.snapshot_ready.emit(ok, snap)
+        except Exception:
+            self.snapshot_ready.emit(False, None)
+        finally:
+            client.close()
+
+
 class _WallpaperHost(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -292,6 +358,7 @@ class MainWindow(QMainWindow):
         self._launchers_view = None
         self._launchers_view_dirty = True
         self._stats_view = None
+        self._friends_view = None
         self._memory_hibernated = False
         self._low_ram_mode = bool(self.db.get_setting("low_ram_mode", False))
         self._reminded_milestones: dict[int, int] = {}
@@ -301,6 +368,11 @@ class MainWindow(QMainWindow):
         self._supabase_sync_worker: Optional[_AccountSyncWorker] = None
         self._launcher_scan_worker: Optional[_LauncherScanWorker] = None
         self._update_check_worker: Optional[_UpdateCheckWorker] = None
+        self._presence_worker: Optional[_PresenceWorker] = None
+        self._social_poll_worker: Optional[_SocialPollWorker] = None
+        self._last_unread_total = 0
+        self._last_req_total = 0
+        self._social_baseline_ready = False
         self._update_result: Optional[UpdateCheckResult] = None
         self._stats_days = 14
 
@@ -358,6 +430,7 @@ class MainWindow(QMainWindow):
         self.tray.show_requested.connect(self.show_and_raise)
         self.tray.palette_requested.connect(self._open_quick_palette)
         self.tray.scan_requested.connect(self._open_scanner)
+        self.tray.friends_requested.connect(self._open_friends_from_tray)
         self.tray.update_requested.connect(self._on_tray_update_requested)
         self.tray.launch_game_requested.connect(self._launch_game)
         self.tray.launch_launcher_requested.connect(self._open_launcher_app)
@@ -386,12 +459,20 @@ class MainWindow(QMainWindow):
         self._periodic_update_timer.setInterval(4 * 60 * 60 * 1000)  # every 4 hours
         self._periodic_update_timer.timeout.connect(self._check_updates_silently)
 
+        self._social_poll_timer = QTimer(self)
+        self._social_poll_timer.timeout.connect(self._on_social_poll_tick)
+
+        self._presence_heartbeat_timer = QTimer(self)
+        self._presence_heartbeat_timer.setInterval(38000)
+        self._presence_heartbeat_timer.timeout.connect(self._send_presence_heartbeat)
+
         if os.environ.get("NEXUS_NO_AUTO_FETCH") != "1":
             QTimer.singleShot(900, self._auto_fetch_on_startup)
             if self.db.get_setting("auto_check_updates", True):
                 QTimer.singleShot(2500, self._check_updates_silently)
                 self._periodic_update_timer.start()
             QTimer.singleShot(2200, self._auto_sync_account_on_startup)
+            QTimer.singleShot(3200, self._start_social_loops)
 
     def _build_ui(self) -> None:
         central = QWidget()
@@ -404,6 +485,9 @@ class MainWindow(QMainWindow):
         self.sidebar = Sidebar()
         self.sidebar.filter_changed.connect(self._on_sidebar_filter)
         self.sidebar.account_clicked.connect(self._open_account_dialog)
+        self.sidebar.presence_mode_changed.connect(self._on_quick_presence_change)
+        self.sidebar.custom_status_edit_requested.connect(self._open_custom_status_prompt)
+        self.sidebar.copy_friend_code_requested.connect(self._copy_own_friend_code)
         self.sidebar.settings_clicked.connect(self._open_settings)
         self.sidebar.update_clicked.connect(lambda: self._open_update_dialog(force_check=True))
         self.sidebar.create_folder_clicked.connect(lambda: self._open_create_folder())
@@ -739,6 +823,12 @@ class MainWindow(QMainWindow):
         self._stats_slot_lay.setContentsMargins(0, 0, 0, 0)
         self._stack.addWidget(self._stats_slot)
 
+        # Page 5: Lazy placeholder for Friends & 1-on-1 Chat
+        self._friends_slot = QWidget()
+        self._friends_slot_lay = QVBoxLayout(self._friends_slot)
+        self._friends_slot_lay.setContentsMargins(0, 0, 0, 0)
+        self._stack.addWidget(self._friends_slot)
+
         center_col.addWidget(self._stack, 1)
         main_row.addWidget(self._center_host, 1)
 
@@ -762,6 +852,8 @@ class MainWindow(QMainWindow):
         self.detail_panel.extras_requested.connect(self._open_game_extras)
         self.detail_panel.pin_toggled.connect(self._toggle_pin_game)
         self.detail_panel.artwork_file_dropped.connect(self._on_detail_artwork_dropped)
+        self.detail_panel.locate_exe_requested.connect(self._locate_missing_exe)
+        self.detail_panel.scan_missing_requested.connect(self._open_scanner)
         self.detail_panel.hide()
         main_row.addWidget(self.detail_panel)
 
@@ -834,7 +926,7 @@ class MainWindow(QMainWindow):
             self._filter.platform = str(val)
             self._apply_filter_and_render()
             return
-        elif kind == "collection" and str(val) in ("all", "recent", "favorites", "hidden", "launchers", "stats"):
+        elif kind == "collection" and str(val) in ("all", "recent", "favorites", "hidden", "launchers", "stats", "friends"):
             if str(val) != "all":
                 self._filter.collection = str(val)
                 self.sidebar.select_collection(str(val))
@@ -914,6 +1006,32 @@ class MainWindow(QMainWindow):
     def stats_view(self):
         return self._ensure_stats_view()
 
+    def _ensure_friends_view(self):
+        if self._friends_view is None:
+            from .widgets.friends_chat_view import FriendsChatView
+
+            fv = FriendsChatView(self.db)
+            fv.set_context_providers(
+                games_fn=lambda: sorted(
+                    [g for g in self._games_cache if not g.is_hidden],
+                    key=lambda g: g.last_played_at or "",
+                    reverse=True,
+                ),
+                running_title_fn=self._current_running_game_title,
+            )
+            fv.login_requested.connect(self._open_account_dialog)
+            fv.presence_change_requested.connect(self._on_quick_presence_change)
+            fv.launch_game_by_title.connect(self._launch_game_by_title)
+            fv.badge_updated.connect(self.sidebar.set_social_badge)
+            fv.toast_requested.connect(lambda m, k: self.show_toast(m, k))
+            self._friends_slot_lay.addWidget(fv)
+            self._friends_view = fv
+        return self._friends_view
+
+    @property
+    def friends_view(self):
+        return self._ensure_friends_view()
+
     # ---------- Performance, Ultra-Lite Mode & Tray RAM Hibernation ----------
     def _on_low_ram_toggled(self, enabled: bool) -> None:
         self.db.set_setting("low_ram_mode", bool(enabled))
@@ -972,6 +1090,7 @@ class MainWindow(QMainWindow):
             self.monitor.stop()
         if hasattr(self, "gamepad"):
             self.gamepad.set_window_visible(False)
+        self._reschedule_social_poll()
         if bool(self.db.get_setting("trim_ram_on_tray", True)) or self._low_ram_mode:
             get_pixmap_cache().clear()
             self._center_host.set_wallpaper_pixmap(None)
@@ -989,6 +1108,7 @@ class MainWindow(QMainWindow):
         pause_mon = bool(self.db.get_setting("pause_hardware_monitor", False))
         if hasattr(self, "monitor") and not pause_mon:
             self.monitor.start()
+        self._reschedule_social_poll()
         if self._memory_hibernated:
             self._memory_hibernated = False
             self._refresh_wallpaper()
@@ -1049,6 +1169,8 @@ class MainWindow(QMainWindow):
         self.list_view.refresh_theme()
         if self._stats_view is not None:
             self._stats_view.refresh_theme()
+        if self._friends_view is not None:
+            self._friends_view.refresh_theme()
         self.continue_banner.refresh_theme()
         if self._quick_palette is not None:
             self._quick_palette.refresh_theme()
@@ -1065,20 +1187,28 @@ class MainWindow(QMainWindow):
 
     # ---------- Nexus Account & Cloud Auto-Sync ----------
     def _refresh_sidebar_account(self, status_override: str = "") -> None:
+        from ..config import PRESENCE_MODES
         from ..supabase_sync import load_profile_from_db, load_session_from_db
         from .dialogs.account_dialog import format_sync_time
 
         sess = load_session_from_db(self.db)
         if sess is None:
             self.sidebar.update_account_ui(signed_in=False, status_text=status_override)
+            self.sidebar.set_social_badge(0)
+            if self._friends_view is not None:
+                self._friends_view.refresh_auth_state()
             return
         prof = load_profile_from_db(self.db)
         if status_override:
             st = status_override
+        elif prof.presence_mode == "invisible":
+            st = "● Ẩn (Offline)"
+        elif prof.presence_mode in ("away", "busy"):
+            st = f"● {PRESENCE_MODES[prof.presence_mode]['label']}"
         elif prof.last_synced_at:
             st = f"● Đã đồng bộ • {format_sync_time(prof.last_synced_at)}"
         else:
-            st = "● Đã đồng bộ"
+            st = "● Trực tuyến"
         self.sidebar.update_account_ui(
             signed_in=True,
             display_name=prof.display_name,
@@ -1086,7 +1216,229 @@ class MainWindow(QMainWindow):
             avatar_color=prof.avatar_color,
             status_text=st,
             avatar_local_path=str(self.db.get_setting("account_avatar_local", "") or ""),
+            avatar_frame=prof.avatar_frame,
+            avatar_preset=prof.avatar_preset,
+            presence_mode=prof.presence_mode,
+            friend_code=prof.friend_code,
         )
+        if self._friends_view is not None:
+            self._friends_view.refresh_auth_state()
+
+    def _current_running_game_title(self) -> str:
+        rids = self.launcher.running_game_ids()
+        if not rids:
+            return ""
+        g = self._get_game(rids[0])
+        return g.title if g else ""
+
+    def _should_notify_social(self, sender_id: str = "") -> bool:
+        if not bool(self.db.get_setting("social_notifications_enabled", True)):
+            return False
+        mode = str(self.db.get_setting("account_presence_mode", "online") or "online").strip().lower()
+        if mode == "busy":
+            return False
+        if self.launcher.running_game_ids():
+            return False
+        if (
+            self.isVisible()
+            and self._stack.currentIndex() == 5
+            and self._friends_view is not None
+            and (not sender_id or self._friends_view.active_chat_peer_id() == sender_id)
+        ):
+            return False
+        return True
+
+    def _start_social_loops(self) -> None:
+        from ..supabase_sync import load_session_from_db
+
+        if self._cleaned_up or load_session_from_db(self.db) is None:
+            return
+        self._reschedule_social_poll()
+        self._sync_heartbeat_timer()
+        self._on_social_poll_tick()
+
+    def _sync_heartbeat_timer(self) -> None:
+        from ..social_sync import is_presence_heartbeat_allowed
+        from ..supabase_sync import load_session_from_db
+
+        if not hasattr(self, "_presence_heartbeat_timer"):
+            return
+        signed_in = load_session_from_db(self.db) is not None
+        mode = str(self.db.get_setting("account_presence_mode", "online") or "online")
+        if signed_in and is_presence_heartbeat_allowed(mode) and os.environ.get("NEXUS_NO_AUTO_FETCH") != "1":
+            if not self._presence_heartbeat_timer.isActive():
+                self._presence_heartbeat_timer.start()
+        else:
+            self._presence_heartbeat_timer.stop()
+
+    def _reschedule_social_poll(self) -> None:
+        from ..social_sync import compute_adaptive_poll_interval_ms
+        from ..supabase_sync import load_session_from_db
+
+        if not hasattr(self, "_social_poll_timer"):
+            return
+        if load_session_from_db(self.db) is None or os.environ.get("NEXUS_NO_AUTO_FETCH") == "1":
+            self._social_poll_timer.stop()
+            return
+        chat_active = (
+            self._stack.currentIndex() == 5
+            and self._friends_view is not None
+            and bool(self._friends_view.active_chat_peer_id())
+        )
+        ms = compute_adaptive_poll_interval_ms(
+            chat_active=chat_active,
+            window_visible=self.isVisible(),
+            game_running=bool(self.launcher.running_game_ids()),
+            low_ram_mode=self._low_ram_mode,
+        )
+        if ms <= 0:
+            self._social_poll_timer.stop()
+        else:
+            self._social_poll_timer.setInterval(ms)
+            if not self._social_poll_timer.isActive():
+                self._social_poll_timer.start()
+
+    def _send_presence_heartbeat(self) -> None:
+        from ..social_sync import is_presence_heartbeat_allowed
+        from ..supabase_sync import compute_gamer_level, load_session_from_db
+
+        if self._cleaned_up or load_session_from_db(self.db) is None:
+            return
+        mode = str(self.db.get_setting("account_presence_mode", "online") or "online")
+        if not is_presence_heartbeat_allowed(mode):
+            return
+        if self._presence_worker is not None and self._presence_worker.isRunning():
+            return
+        total_sec = sum(max(0, int(g.total_playtime_seconds or 0)) for g in self._games_cache)
+        lv, _ = compute_gamer_level(total_sec)
+        self._presence_worker = _PresenceWorker(
+            self.db,
+            action="heartbeat",
+            current_game=self._current_running_game_title(),
+            gamer_level=lv,
+        )
+        self._presence_worker.start()
+
+    def _on_social_poll_tick(self) -> None:
+        from ..supabase_sync import load_session_from_db
+
+        if self._cleaned_up or load_session_from_db(self.db) is None:
+            return
+        if self._stack.currentIndex() == 5 and self._friends_view is not None:
+            self._friends_view.poll_active_chat()
+        if self._social_poll_worker is not None and self._social_poll_worker.isRunning():
+            return
+        self._social_poll_worker = _SocialPollWorker(self.db)
+        self._social_poll_worker.snapshot_ready.connect(self._on_social_snapshot_polled)
+        self._social_poll_worker.start()
+
+    def _on_social_snapshot_polled(self, ok: bool, snap) -> None:
+        if not ok or snap is None:
+            return
+        self.sidebar.set_social_badge(snap.total_badge)
+        if self._friends_view is not None:
+            self._friends_view.apply_snapshot(snap)
+
+        if self._social_baseline_ready:
+            new_msgs = snap.total_unread - self._last_unread_total
+            new_reqs = len(snap.incoming_requests) - self._last_req_total
+            if new_msgs > 0 and self._should_notify_social():
+                self.tray.notify("Tin nhắn Nexus mới", f"Bạn có {snap.total_unread} tin nhắn chưa đọc.")
+            elif new_reqs > 0 and self._should_notify_social():
+                self.tray.notify("Lời mời kết bạn Nexus", f"Bạn có {len(snap.incoming_requests)} lời mời kết bạn đang chờ.")
+        self._last_unread_total = int(snap.total_unread)
+        self._last_req_total = len(snap.incoming_requests)
+        self._social_baseline_ready = True
+
+    def _on_quick_presence_change(self, mode: str) -> None:
+        from ..config import PRESENCE_MODES
+        from ..supabase_sync import load_session_from_db
+
+        if load_session_from_db(self.db) is None:
+            return
+        self.db.set_setting("account_presence_mode", mode)
+        self._refresh_sidebar_account()
+        self._sync_heartbeat_timer()
+        label = PRESENCE_MODES.get(mode, {"label": mode})["label"]
+        if mode == "invisible":
+            self.show_toast("Đã bật Ẩn trạng thái — bạn bè & API chỉ thấy Offline.", "info")
+        else:
+            self.show_toast(f"Đã đổi trạng thái → {label}", "success")
+        if os.environ.get("NEXUS_NO_AUTO_FETCH") == "1":
+            return
+        self._presence_worker = _PresenceWorker(
+            self.db,
+            action="set_status",
+            presence_mode=mode,
+            current_game=self._current_running_game_title(),
+        )
+        self._presence_worker.start()
+
+    def _open_custom_status_prompt(self) -> None:
+        from PyQt5.QtWidgets import QInputDialog
+
+        cur = str(self.db.get_setting("account_custom_status", "") or "")
+        text, ok = QInputDialog.getText(
+            self,
+            "Dòng trạng thái tùy chỉnh",
+            "Nhập trạng thái hiển thị với bạn bè (tối đa 80 ký tự):",
+            text=cur,
+        )
+        if not ok:
+            return
+        clean = text.strip()[:80]
+        self.db.set_setting("account_custom_status", clean)
+        if os.environ.get("NEXUS_NO_AUTO_FETCH") != "1":
+            self._presence_worker = _PresenceWorker(
+                self.db,
+                action="set_status",
+                presence_mode=str(self.db.get_setting("account_presence_mode", "online") or "online"),
+                custom_status=clean,
+                current_game=self._current_running_game_title(),
+            )
+            self._presence_worker.start()
+        self.show_toast("Đã cập nhật dòng trạng thái!", "success")
+
+    def _copy_own_friend_code(self) -> None:
+        fc = str(self.db.get_setting("account_friend_code", "") or "").strip()
+        if not fc:
+            self.show_toast("Chưa có mã bạn bè — hãy đồng bộ tài khoản trước.", "info")
+            return
+        QApplication.clipboard().setText(fc)
+        self.show_toast(f"Đã sao chép mã bạn bè: {fc}", "success")
+
+    def _open_friends_from_tray(self) -> None:
+        self.show_and_raise()
+        self._filter.platform = None
+        self._filter.tag = None
+        self._filter.folder_id = None
+        self._filter.collection = "friends"
+        self.sidebar.select_collection("friends")
+        self._apply_filter_and_render()
+
+    def _launch_game_by_title(self, title: str) -> None:
+        t_norm = normalize_search_text(title)
+        for g in self._games_cache:
+            if not g.is_hidden and normalize_search_text(g.title) == t_norm and g.id is not None:
+                self._launch_game(g.id)
+                return
+        self.show_toast(f"Chưa tìm thấy '{title}' trong thư viện máy này.", "info")
+
+    def _locate_missing_exe(self, game_id: int) -> None:
+        g = self._get_game(game_id)
+        if not g:
+            return
+        fp, _ = QFileDialog.getOpenFileName(
+            self, f"Chọn tệp chạy cho {g.title}", "", "Ứng dụng (*.exe *.lnk)"
+        )
+        if not fp:
+            return
+        g.executable_path = fp
+        g.working_dir = str(Path(fp).parent)
+        g.install_dir = str(Path(fp).parent)
+        self.db.update_game(g)
+        self.reload_library(schedule_sync=False)
+        self.show_toast(f"Đã gắn đường dẫn mới cho '{g.title}'!", "success")
 
     def _open_account_dialog(self) -> None:
         from .dialogs.account_dialog import AccountDialog
@@ -1096,6 +1448,8 @@ class MainWindow(QMainWindow):
         dlg.library_changed.connect(lambda: self.reload_library(schedule_sync=False))
         dlg.exec_()
         self._refresh_sidebar_account()
+        self._sync_heartbeat_timer()
+        self._reschedule_social_poll()
 
     def _auto_sync_account_on_startup(self) -> None:
         if self._low_ram_mode:
@@ -1472,6 +1826,27 @@ class MainWindow(QMainWindow):
             self._ensure_stats_view()
             self._refresh_stats_view()
             self._stack.setCurrentIndex(4)
+            self._reschedule_social_poll()
+            return
+
+        if (
+            self._filter.collection == "friends"
+            and not self._filter.platform
+            and not self._filter.tag
+            and self._filter.folder_id is None
+        ):
+            self.launcher_dock.hide()
+            self._banner_wrap.hide()
+            self._sub_bar_widget.hide()
+            self._filter_bar_widget.hide()
+            self._folder_bar_widget.hide()
+            self.detail_panel.hide()
+            fv = self._ensure_friends_view()
+            fv.refresh_auth_state()
+            self._stack.setCurrentIndex(5)
+            if os.environ.get("NEXUS_NO_AUTO_FETCH") != "1":
+                fv.refresh_snapshot()
+            self._reschedule_social_poll()
             return
 
         self.launcher_dock.setVisible(show_dock)
@@ -1723,7 +2098,7 @@ class MainWindow(QMainWindow):
 
     def _flush_search_filter(self) -> None:
         self._filter.query = self._pending_query
-        if self._filter.collection in ("launchers", "stats"):
+        if self._filter.collection in ("launchers", "stats", "friends"):
             self._filter.collection = "all"
             self.sidebar.select_collection("all")
         self._apply_filter_and_render()
@@ -2248,6 +2623,9 @@ class MainWindow(QMainWindow):
             throttle_exe_names=thr_list,
         )
         self.discord_rpc.set_playing(title)
+        if os.environ.get("NEXUS_NO_AUTO_FETCH") != "1":
+            self._send_presence_heartbeat()
+            self._reschedule_social_poll()
         note = f" ({', '.join(actions)})" if actions else ""
         self.show_toast(f"Đang khởi chạy {title}...{note}", "success")
         self.grid_view.set_running_state(game_id, True, 0)
@@ -2264,6 +2642,9 @@ class MainWindow(QMainWindow):
         if not self.launcher.running_game_ids():
             restored = self.game_mode.on_all_games_stopped()
             self.discord_rpc.clear()
+        if os.environ.get("NEXUS_NO_AUTO_FETCH") != "1":
+            self._send_presence_heartbeat()
+            self._reschedule_social_poll()
         self.reload_library()
         g = self._get_game(game_id)
         if g and g.save_dir and duration >= 30 and self.db.get_setting("auto_backup_saves", True):
@@ -2830,6 +3211,10 @@ class MainWindow(QMainWindow):
         self._save_window_state()
         if hasattr(self, "_periodic_update_timer"):
             self._periodic_update_timer.stop()
+        if hasattr(self, "_social_poll_timer"):
+            self._social_poll_timer.stop()
+        if hasattr(self, "_presence_heartbeat_timer"):
+            self._presence_heartbeat_timer.stop()
         if self._art_worker and self._art_worker.isRunning():
             self._art_worker.requestInterruption()
             self._art_worker.wait(500)
@@ -2840,6 +3225,23 @@ class MainWindow(QMainWindow):
             self._save_backup_worker.wait(1000)
         if self._supabase_sync_worker and self._supabase_sync_worker.isRunning():
             self._supabase_sync_worker.wait(2500)
+        if self._presence_worker and self._presence_worker.isRunning():
+            self._presence_worker.wait(1000)
+        if self._social_poll_worker and self._social_poll_worker.isRunning():
+            self._social_poll_worker.wait(1000)
+        if self._friends_view is not None:
+            self._friends_view.stop_workers()
+        if os.environ.get("NEXUS_NO_AUTO_FETCH") != "1":
+            try:
+                from ..social_sync import SocialSyncClient
+
+                sc = SocialSyncClient()
+                try:
+                    sc.mark_offline(self.db)
+                finally:
+                    sc.close()
+            except Exception:
+                pass
         self.gamepad.stop()
         self.discord_rpc.close()
         self._flush_cloud_sync()

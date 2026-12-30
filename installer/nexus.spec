@@ -62,7 +62,6 @@ excludes = [
     "pdb",
     "turtle",
     "xmlrpc",
-    "http.server",
     "lib2to3",
 ]
 

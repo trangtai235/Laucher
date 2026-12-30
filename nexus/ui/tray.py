@@ -11,6 +11,7 @@ class TrayController(QObject):
     show_requested = pyqtSignal()
     palette_requested = pyqtSignal()
     scan_requested = pyqtSignal()
+    friends_requested = pyqtSignal()
     update_requested = pyqtSignal()
     launch_game_requested = pyqtSignal(int)
     launch_launcher_requested = pyqtSignal(int)
@@ -39,6 +40,10 @@ class TrayController(QObject):
         act_scan = QAction("Quét game mới", self._menu)
         act_scan.triggered.connect(self.scan_requested.emit)
         self._menu.addAction(act_scan)
+
+        act_friends = QAction("Bạn bè && Chat", self._menu)
+        act_friends.triggered.connect(self.friends_requested.emit)
+        self._menu.addAction(act_friends)
 
         act_upd = QAction("Kiểm tra cập nhật", self._menu)
         act_upd.triggered.connect(self.update_requested.emit)

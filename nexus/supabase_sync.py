@@ -1,19 +1,30 @@
+import base64
 import hashlib
+import html as _html
 import json
 import platform
 import re
+import secrets
+import threading
 import time
 import uuid
+import webbrowser
 from dataclasses import dataclass, field
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from io import BytesIO
 from pathlib import Path
-from typing import Any, Optional
-from urllib.parse import quote
+from typing import Any, Callable, Optional
+from urllib.parse import parse_qs, quote, urlencode, urlparse
 
 import requests
 from PIL import Image
 
-from .config import AVATARS_DIR, SUPABASE_DEFAULT_PUBLISHABLE_KEY, SUPABASE_DEFAULT_URL
+from .config import (
+    AVATARS_DIR,
+    OAUTH_CALLBACK_PREFERRED_PORT,
+    SUPABASE_DEFAULT_PUBLISHABLE_KEY,
+    SUPABASE_DEFAULT_URL,
+)
 from .database import GameDatabase
 from .models import Game, GameFolder, GameLauncherApp, now_iso
 from .utils import normalize_search_text
@@ -26,6 +37,10 @@ SUPABASE_TABLES = (
     "user_launchers",
     "user_devices",
     "game_artwork_catalog",
+    "social_directory",
+    "friendships",
+    "user_presence",
+    "direct_messages",
 )
 
 AVATAR_BUCKET = "nexus-media"
@@ -97,18 +112,196 @@ def compute_gamer_level(total_playtime_seconds: int) -> tuple[int, int]:
 
 def prepare_avatar_jpeg_bytes(image_path: Path, size: int = 128) -> bytes:
     """Center-crop and compress an avatar image into a tiny ~8-15 KB JPEG."""
+    return prepare_avatar_jpeg_bytes_ex(image_path, size=size, zoom=1.0, offset_x=0.0, offset_y=0.0, rotation=0)
+
+
+def prepare_avatar_jpeg_bytes_ex(
+    image_path: Path,
+    size: int = 160,
+    zoom: float = 1.0,
+    offset_x: float = 0.0,
+    offset_y: float = 0.0,
+    rotation: int = 0,
+) -> bytes:
+    """Crop, zoom, pan, rotate, and compress an avatar image into a tiny ~10-18 KB JPEG."""
     with Image.open(image_path) as im:
         rgb = im.convert("RGB")
-        w, h = rgb.size
-        side = min(w, h)
-        left = (w - side) // 2
-        top = (h - side) // 2
-        cropped = rgb.crop((left, top, left + side, top + side))
-        if cropped.width != size or cropped.height != size:
-            cropped = cropped.resize((size, size), Image.Resampling.LANCZOS)
-        buf = BytesIO()
-        cropped.save(buf, format="JPEG", quality=84, optimize=True)
-        return buf.getvalue()
+        return _render_cropped_avatar_jpeg(
+            rgb, size=size, zoom=zoom, offset_x=offset_x, offset_y=offset_y, rotation=rotation
+        )
+
+
+def prepare_avatar_jpeg_bytes_from_raw(
+    raw_bytes: bytes,
+    size: int = 160,
+    zoom: float = 1.0,
+    offset_x: float = 0.0,
+    offset_y: float = 0.0,
+    rotation: int = 0,
+) -> bytes:
+    with Image.open(BytesIO(raw_bytes)) as im:
+        rgb = im.convert("RGB")
+        return _render_cropped_avatar_jpeg(
+            rgb, size=size, zoom=zoom, offset_x=offset_x, offset_y=offset_y, rotation=rotation
+        )
+
+
+def _render_cropped_avatar_jpeg(
+    rgb: Image.Image,
+    size: int = 160,
+    zoom: float = 1.0,
+    offset_x: float = 0.0,
+    offset_y: float = 0.0,
+    rotation: int = 0,
+) -> bytes:
+    rot = int(rotation or 0) % 360
+    if rot:
+        # PIL rotate is counter-clockwise; negate for intuitive clockwise rotation
+        rgb = rgb.rotate(-rot, expand=True)
+    w, h = rgb.size
+    z = max(1.0, min(3.0, float(zoom or 1.0)))
+    base_side = float(min(w, h))
+    crop_side = max(16.0, base_side / z)
+    max_dx = max(0.0, (w - crop_side) / 2.0)
+    max_dy = max(0.0, (h - crop_side) / 2.0)
+    cx = (w / 2.0) + max(-1.0, min(1.0, float(offset_x or 0.0))) * max_dx
+    cy = (h / 2.0) + max(-1.0, min(1.0, float(offset_y or 0.0))) * max_dy
+    left = max(0, min(w - int(round(crop_side)), int(round(cx - crop_side / 2.0))))
+    top = max(0, min(h - int(round(crop_side)), int(round(cy - crop_side / 2.0))))
+    right = min(w, left + max(1, int(round(crop_side))))
+    bottom = min(h, top + max(1, int(round(crop_side))))
+    cropped = rgb.crop((left, top, right, bottom))
+    if cropped.width != size or cropped.height != size:
+        cropped = cropped.resize((size, size), Image.Resampling.LANCZOS)
+    buf = BytesIO()
+    cropped.save(buf, format="JPEG", quality=84, optimize=True)
+    return buf.getvalue()
+
+
+def generate_pkce_pair() -> tuple[str, str]:
+    """Generate RFC 7636 PKCE (code_verifier, S256 code_challenge) pair."""
+    verifier = secrets.token_urlsafe(48)[:64]
+    digest = hashlib.sha256(verifier.encode("ascii")).digest()
+    challenge = base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
+    return verifier, challenge
+
+
+def build_google_oauth_url(supabase_url: str, redirect_to: str, code_challenge: str) -> str:
+    base = normalize_supabase_url(supabase_url)
+    params = urlencode(
+        {
+            "provider": "google",
+            "redirect_to": redirect_to,
+            "code_challenge": code_challenge,
+            "code_challenge_method": "s256",
+            "prompt": "select_account",
+        }
+    )
+    return f"{base}/auth/v1/authorize?{params}"
+
+
+def _oauth_html_page(title: str, subtitle: str, ok: bool = True) -> bytes:
+    accent = "#10B981" if ok else "#EF4444"
+    safe_title = _html.escape(title)
+    safe_sub = _html.escape(subtitle)
+    body = f"""<!DOCTYPE html>
+<html lang="vi"><head><meta charset="utf-8"><title>{safe_title}</title>
+<style>
+  body {{ margin:0; font-family:'Segoe UI',system-ui,sans-serif; background:#0B0F17; color:#F8FAFC;
+         display:flex; align-items:center; justify-content:center; height:100vh; }}
+  .card {{ background:#131B2B; border:1px solid #263248; border-radius:16px; padding:32px 38px;
+           max-width:420px; text-align:center; box-shadow:0 20px 60px rgba(0,0,0,0.45); }}
+  .dot {{ width:52px; height:52px; border-radius:26px; background:{accent}22; border:2px solid {accent};
+          color:{accent}; font-size:26px; line-height:48px; margin:0 auto 16px; font-weight:800; }}
+  h1 {{ margin:0 0 10px; font-size:20px; }}
+  p {{ margin:0; color:#94A3B8; font-size:14px; line-height:1.5; }}
+</style></head>
+<body><div class="card">
+  <div class="dot">{'✓' if ok else '!'}</div>
+  <h1>{safe_title}</h1>
+  <p>{safe_sub}</p>
+</div></body></html>"""
+    return body.encode("utf-8")
+
+
+class _OAuthCallbackServer:
+    """Ephemeral localhost HTTP server capturing one Supabase OAuth PKCE callback."""
+
+    def __init__(self, preferred_port: int = OAUTH_CALLBACK_PREFERRED_PORT):
+        self.code: str = ""
+        self.error: str = ""
+        self.error_description: str = ""
+        self._done = threading.Event()
+        parent = self
+
+        class _Handler(BaseHTTPRequestHandler):
+            def do_GET(self):  # noqa: N802
+                parsed = urlparse(self.path)
+                if parsed.path != "/auth/callback":
+                    self.send_response(404)
+                    self.end_headers()
+                    return
+                qs = parse_qs(parsed.query)
+                code = (qs.get("code") or [""])[0].strip()
+                err = (qs.get("error") or [""])[0].strip()
+                err_desc = (qs.get("error_description") or [""])[0].strip()
+                if code:
+                    parent.code = code
+                    page = _oauth_html_page(
+                        "Đăng nhập Nexus thành công!",
+                        "Bạn có thể đóng tab trình duyệt này và quay lại Nexus Game Launcher.",
+                        ok=True,
+                    )
+                else:
+                    parent.error = err or "missing_code"
+                    parent.error_description = err_desc
+                    page = _oauth_html_page(
+                        "Đăng nhập chưa hoàn tất",
+                        err_desc or "Không nhận được mã xác thực từ Google. Hãy quay lại ứng dụng và thử lại.",
+                        ok=False,
+                    )
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(page)))
+                self.end_headers()
+                self.wfile.write(page)
+                parent._done.set()
+
+            def log_message(self, format, *args):  # noqa: A002
+                return
+
+        try:
+            self._server = HTTPServer(("127.0.0.1", int(preferred_port)), _Handler)
+        except OSError:
+            self._server = HTTPServer(("127.0.0.1", 0), _Handler)
+        self._server.timeout = 0.25
+        self.port: int = int(self._server.server_address[1])
+        self.redirect_uri: str = f"http://127.0.0.1:{self.port}/auth/callback"
+
+    def wait_for_callback(
+        self,
+        timeout_sec: float = 180.0,
+        cancel_check: Optional[Callable[[], bool]] = None,
+    ) -> tuple[bool, str, str]:
+        deadline = time.monotonic() + max(1.0, float(timeout_sec))
+        try:
+            while not self._done.is_set() and time.monotonic() < deadline:
+                if cancel_check is not None and cancel_check():
+                    return False, "", "Đã hủy đăng nhập Google."
+                self._server.handle_request()
+        finally:
+            self.close()
+        if self.code:
+            return True, self.code, ""
+        if self.error or self.error_description:
+            return False, "", self.error_description or self.error
+        return False, "", "Hết thời gian chờ đăng nhập Google. Vui lòng thử lại."
+
+    def close(self) -> None:
+        try:
+            self._server.server_close()
+        except Exception:
+            pass
 
 
 def _load_tombstones(db: GameDatabase) -> dict[str, list[str]]:
@@ -198,7 +391,12 @@ def compute_library_fingerprint(db: GameDatabase) -> str:
         str(db.get_setting("account_display_name", "") or ""),
         str(db.get_setting("account_avatar_color", "#38BDF8") or ""),
         str(db.get_setting("account_avatar_path", "") or ""),
+        str(db.get_setting("account_avatar_frame", "none") or "none"),
+        str(db.get_setting("account_avatar_preset", "") or ""),
         str(db.get_setting("account_bio", "") or ""),
+        str(db.get_setting("account_presence_mode", "online") or "online"),
+        str(db.get_setting("account_custom_status", "") or ""),
+        bool(db.get_setting("account_show_playing_game", True)),
         str(db.get_setting("theme_name", "cyber_nebula") or ""),
         db.get_setting("custom_theme_colors", {}) or {},
         {k: db.get_setting(k) for k in _PREF_SYNC_KEYS},
@@ -247,6 +445,15 @@ def translate_auth_error(raw: str) -> str:
             "Máy chủ Supabase Free đang tạm ngủ do 7 ngày không hoạt động. "
             "Hãy bấm Restore trong Supabase Dashboard — chế độ Offline vẫn dùng bình thường!"
         )
+    if "provider is not enabled" in low or "unsupported provider" in low:
+        return (
+            "Đăng nhập Google chưa được bật trên máy chủ Supabase. "
+            "Hãy vào Supabase Dashboard → Authentication → Providers → Google để bật."
+        )
+    if "access_denied" in low:
+        return "Bạn đã từ chối cấp quyền đăng nhập Google."
+    if "invalid_grant" in low or "code verifier" in low or "auth code" in low:
+        return "Mã xác thực Google không hợp lệ hoặc đã hết hạn. Vui lòng thử lại."
     return msg or "Đã xảy ra lỗi không xác định. Vui lòng thử lại."
 
 
@@ -282,6 +489,9 @@ class SupabaseSession:
     expires_at: int = 0
     user_id: str = ""
     email: str = ""
+    auth_provider: str = "email"
+    google_name: str = ""
+    google_avatar_url: str = ""
 
 
 @dataclass
@@ -289,9 +499,16 @@ class UserProfile:
     user_id: str = ""
     email: str = ""
     display_name: str = ""
+    friend_code: str = ""
     avatar_color: str = "#38BDF8"
     avatar_path: str = ""
+    avatar_frame: str = "none"
+    avatar_preset: str = ""
     bio: str = ""
+    presence_mode: str = "online"
+    custom_status: str = ""
+    show_playing_game: bool = True
+    profile_updated_at: str = ""
     theme_name: str = "cyber_nebula"
     custom_theme_colors: dict[str, Any] = field(default_factory=dict)
     preferences: dict[str, Any] = field(default_factory=dict)
@@ -312,10 +529,19 @@ def save_session_to_db(db: GameDatabase, session: Optional[SupabaseSession]) -> 
         db.set_setting("supabase_expires_at", 0)
         db.set_setting("supabase_user_id", "")
         db.set_setting("supabase_email", "")
+        db.set_setting("supabase_auth_provider", "email")
         db.set_setting("account_display_name", "")
+        db.set_setting("account_friend_code", "")
         db.set_setting("account_avatar_path", "")
         db.set_setting("account_avatar_local", "")
+        db.set_setting("account_avatar_frame", "none")
+        db.set_setting("account_avatar_preset", "")
+        db.set_setting("account_google_avatar_url", "")
         db.set_setting("account_bio", "")
+        db.set_setting("account_presence_mode", "online")
+        db.set_setting("account_custom_status", "")
+        db.set_setting("account_show_playing_game", True)
+        db.set_setting("account_profile_updated_at", "")
         db.set_setting("supabase_last_sync", "")
         db.set_setting("supabase_sync_hash", "")
         clear_cloud_tombstones(db)
@@ -325,6 +551,10 @@ def save_session_to_db(db: GameDatabase, session: Optional[SupabaseSession]) -> 
     db.set_setting("supabase_expires_at", int(session.expires_at or 0))
     db.set_setting("supabase_user_id", session.user_id or "")
     db.set_setting("supabase_email", session.email or "")
+    if session.auth_provider:
+        db.set_setting("supabase_auth_provider", session.auth_provider)
+    if session.google_avatar_url and session.google_avatar_url.startswith("https://"):
+        db.set_setting("account_google_avatar_url", session.google_avatar_url)
 
 
 def load_session_from_db(db: GameDatabase) -> Optional[SupabaseSession]:
@@ -333,6 +563,8 @@ def load_session_from_db(db: GameDatabase) -> Optional[SupabaseSession]:
     uid = str(db.get_setting("supabase_user_id", "") or "").strip()
     email = str(db.get_setting("supabase_email", "") or "").strip()
     expires = int(db.get_setting("supabase_expires_at", 0) or 0)
+    provider = str(db.get_setting("supabase_auth_provider", "email") or "email").strip()
+    g_av = str(db.get_setting("account_google_avatar_url", "") or "").strip()
     if not (access or refresh) or not uid:
         return None
     return SupabaseSession(
@@ -341,18 +573,33 @@ def load_session_from_db(db: GameDatabase) -> Optional[SupabaseSession]:
         expires_at=expires,
         user_id=uid,
         email=email,
+        auth_provider=provider or "email",
+        google_avatar_url=g_av,
     )
 
 
 def save_profile_to_db(db: GameDatabase, profile: UserProfile) -> None:
     if profile.display_name is not None:
         db.set_setting("account_display_name", str(profile.display_name).strip())
+    if profile.friend_code:
+        db.set_setting("account_friend_code", str(profile.friend_code).strip())
     if profile.avatar_color:
         db.set_setting("account_avatar_color", str(profile.avatar_color).strip())
     if profile.avatar_path is not None:
         db.set_setting("account_avatar_path", str(profile.avatar_path).strip())
+    if profile.avatar_frame:
+        db.set_setting("account_avatar_frame", str(profile.avatar_frame).strip())
+    if profile.avatar_preset is not None:
+        db.set_setting("account_avatar_preset", str(profile.avatar_preset).strip())
     if profile.bio is not None:
         db.set_setting("account_bio", str(profile.bio).strip())
+    if profile.presence_mode in ("online", "away", "busy", "invisible"):
+        db.set_setting("account_presence_mode", profile.presence_mode)
+    if profile.custom_status is not None:
+        db.set_setting("account_custom_status", str(profile.custom_status).strip()[:80])
+    db.set_setting("account_show_playing_game", bool(profile.show_playing_game))
+    if profile.profile_updated_at:
+        db.set_setting("account_profile_updated_at", str(profile.profile_updated_at).strip())
     if profile.last_synced_at:
         db.set_setting("supabase_last_sync", str(profile.last_synced_at).strip())
 
@@ -364,9 +611,18 @@ def load_profile_from_db(db: GameDatabase) -> UserProfile:
     disp = str(db.get_setting("account_display_name", "") or "").strip()
     if not disp and email:
         disp = _fallback_display_name(email)
+    friend_code = str(db.get_setting("account_friend_code", "") or "").strip()
     color = str(db.get_setting("account_avatar_color", "#38BDF8") or "#38BDF8").strip()
     avatar_path = str(db.get_setting("account_avatar_path", "") or "").strip()
+    avatar_frame = str(db.get_setting("account_avatar_frame", "none") or "none").strip()
+    avatar_preset = str(db.get_setting("account_avatar_preset", "") or "").strip()
     bio = str(db.get_setting("account_bio", "") or "").strip()
+    presence_mode = str(db.get_setting("account_presence_mode", "online") or "online").strip()
+    if presence_mode not in ("online", "away", "busy", "invisible"):
+        presence_mode = "online"
+    custom_status = str(db.get_setting("account_custom_status", "") or "").strip()[:80]
+    show_playing = bool(db.get_setting("account_show_playing_game", True))
+    prof_updated = str(db.get_setting("account_profile_updated_at", "") or "").strip()
     theme_name = str(db.get_setting("theme_name", "cyber_nebula") or "cyber_nebula").strip()
     raw_custom = db.get_setting("custom_theme_colors", {})
     custom_cols = dict(raw_custom) if isinstance(raw_custom, dict) else {}
@@ -376,9 +632,16 @@ def load_profile_from_db(db: GameDatabase) -> UserProfile:
         user_id=uid,
         email=email,
         display_name=disp,
+        friend_code=friend_code,
         avatar_color=color or "#38BDF8",
         avatar_path=avatar_path,
+        avatar_frame=avatar_frame or "none",
+        avatar_preset=avatar_preset,
         bio=bio,
+        presence_mode=presence_mode,
+        custom_status=custom_status,
+        show_playing_game=show_playing,
+        profile_updated_at=prof_updated,
         theme_name=theme_name,
         custom_theme_colors=custom_cols,
         preferences=prefs,
@@ -451,12 +714,24 @@ class SupabaseSyncClient:
         if expires_at <= 0:
             expires_in = int(data.get("expires_in") or 3600)
             expires_at = int(time.time()) + expires_in
+        app_meta = user.get("app_metadata") if isinstance(user.get("app_metadata"), dict) else {}
+        user_meta = user.get("user_metadata") if isinstance(user.get("user_metadata"), dict) else {}
+        provider = str(app_meta.get("provider") or "email").strip().lower() or "email"
+        g_name = str(
+            user_meta.get("full_name") or user_meta.get("name") or user_meta.get("display_name") or ""
+        ).strip()
+        g_av = str(user_meta.get("avatar_url") or user_meta.get("picture") or "").strip()
+        if g_av and not g_av.startswith("https://"):
+            g_av = ""
         return SupabaseSession(
             access_token=access,
             refresh_token=refresh,
             expires_at=expires_at,
             user_id=uid,
             email=email,
+            auth_provider=provider,
+            google_name=g_name,
+            google_avatar_url=g_av,
         )
 
     def _upsert_profile_row(
@@ -471,17 +746,34 @@ class SupabaseSyncClient:
         custom_theme_colors: Optional[dict[str, Any]] = None,
         preferences: Optional[dict[str, Any]] = None,
         last_synced_at: Optional[str] = None,
+        avatar_frame: str = "none",
+        avatar_preset: str = "",
+        presence_mode: str = "online",
+        custom_status: str = "",
+        show_playing_game: bool = True,
+        profile_updated_at: Optional[str] = None,
+        friend_code: Optional[str] = None,
     ) -> requests.Response:
+        pmode = presence_mode if presence_mode in ("online", "away", "busy", "invisible") else "online"
         body: dict[str, Any] = {
             "id": user_id,
             "display_name": (display_name or "").strip(),
             "avatar_color": (avatar_color or "#38BDF8").strip(),
             "avatar_path": (avatar_path or "").strip(),
+            "avatar_frame": (avatar_frame or "none").strip() or "none",
+            "avatar_preset": (avatar_preset or "").strip(),
             "bio": (bio or "").strip(),
+            "presence_mode": pmode,
+            "custom_status": (custom_status or "").strip()[:80],
+            "show_playing_game": bool(show_playing_game),
             "theme_name": (theme_name or "cyber_nebula").strip(),
             "custom_theme_colors": custom_theme_colors if isinstance(custom_theme_colors, dict) else {},
             "preferences": preferences if isinstance(preferences, dict) else {},
         }
+        if friend_code is not None and friend_code.strip():
+            body["friend_code"] = friend_code.strip()
+        if profile_updated_at is not None:
+            body["profile_updated_at"] = _to_pg_timestamptz(profile_updated_at)
         if last_synced_at is not None:
             body["last_synced_at"] = _to_pg_timestamptz(last_synced_at)
         return self._http_call(
@@ -593,6 +885,61 @@ class SupabaseSyncClient:
         except requests.RequestException as exc:
             return False, f"Lỗi mạng khi đăng nhập: {exc}", None
 
+    def exchange_pkce_code(
+        self, auth_code: str, code_verifier: str
+    ) -> tuple[bool, str, Optional[SupabaseSession]]:
+        cfg_err = self._validate_config()
+        if cfg_err:
+            return False, cfg_err, None
+        code = (auth_code or "").strip()
+        verifier = (code_verifier or "").strip()
+        if not code or not verifier:
+            return False, "Thiếu mã xác thực hoặc PKCE verifier.", None
+        try:
+            r = self._http_call(
+                "post",
+                f"{self.url}/auth/v1/token?grant_type=pkce",
+                headers=self._headers(),
+                json={"auth_code": code, "code_verifier": verifier},
+                timeout=self.timeout,
+            )
+            if r.status_code != 200:
+                return False, translate_auth_error(_extract_error(r)), None
+            sess = self._parse_session(r.json())
+            if sess is None:
+                return False, "Phản hồi đăng nhập Google thiếu token.", None
+            return True, f"Đã đăng nhập Google: {sess.email}", sess
+        except requests.RequestException as exc:
+            return False, f"Lỗi mạng khi xác thực Google: {exc}", None
+
+    def sign_in_with_google(
+        self,
+        open_browser_cb: Optional[Callable[[str], None]] = None,
+        cancel_check: Optional[Callable[[], bool]] = None,
+        timeout_sec: float = 180.0,
+    ) -> tuple[bool, str, Optional[SupabaseSession], str]:
+        cfg_err = self._validate_config()
+        if cfg_err:
+            return False, cfg_err, None, ""
+        verifier, challenge = generate_pkce_pair()
+        try:
+            server = _OAuthCallbackServer()
+        except OSError as exc:
+            return False, f"Không mở được cổng nhận đăng nhập nội bộ: {exc}", None, ""
+        auth_url = build_google_oauth_url(self.url, server.redirect_uri, challenge)
+        try:
+            if open_browser_cb is not None:
+                open_browser_cb(auth_url)
+            else:
+                webbrowser.open(auth_url)
+        except Exception:
+            pass
+        ok_cb, code, err_cb = server.wait_for_callback(timeout_sec=timeout_sec, cancel_check=cancel_check)
+        if not ok_cb:
+            return False, translate_auth_error(err_cb), None, auth_url
+        ok_ex, msg_ex, sess = self.exchange_pkce_code(code, verifier)
+        return ok_ex, msg_ex, sess, auth_url
+
     def send_password_reset(self, email: str) -> tuple[bool, str]:
         cfg_err = self._validate_config()
         if cfg_err:
@@ -688,6 +1035,116 @@ class SupabaseSyncClient:
         save_session_to_db(db, refreshed)
         return True, "", refreshed
 
+    def _apply_cloud_profile_row(
+        self, db: GameDatabase, local_prof: UserProfile, pr: dict[str, Any]
+    ) -> tuple[bool, bool]:
+        """Merge a remote profiles row into local_prof using LWW when profile_updated_at exists.
+        Returns (theme_synced, avatar_removed).
+        """
+        theme_synced = False
+        avatar_removed = False
+        c_fc = str(pr.get("friend_code") or "").strip()
+        if c_fc:
+            local_prof.friend_code = c_fc
+
+        c_upd = _normalize_iso_sec(pr.get("profile_updated_at"))
+        l_upd = _normalize_iso_sec(local_prof.profile_updated_at)
+        cloud_newer = bool(c_upd and (not l_upd or c_upd > l_upd))
+
+        c_name = str(pr.get("display_name") or "").strip()
+        c_color = str(pr.get("avatar_color") or "").strip()
+        c_avatar = str(pr.get("avatar_path") or "").strip()
+        c_frame = str(pr.get("avatar_frame") or "").strip()
+        c_preset = str(pr.get("avatar_preset") or "").strip()
+        c_bio = str(pr.get("bio") or "").strip()
+        c_pmode = str(pr.get("presence_mode") or "").strip()
+        c_cstatus = str(pr.get("custom_status") or "").strip()[:80]
+        c_show_game = pr.get("show_playing_game")
+        c_theme = str(pr.get("theme_name") or "").strip()
+        c_custom = pr.get("custom_theme_colors")
+        c_prefs = pr.get("preferences")
+
+        if cloud_newer:
+            if c_name:
+                local_prof.display_name = c_name
+            if c_color:
+                local_prof.avatar_color = c_color
+            if c_avatar != local_prof.avatar_path:
+                local_prof.avatar_path = c_avatar
+                if not c_avatar:
+                    avatar_removed = True
+            if c_frame:
+                local_prof.avatar_frame = c_frame
+            local_prof.avatar_preset = c_preset
+            local_prof.bio = c_bio
+            if c_pmode in ("online", "away", "busy", "invisible"):
+                local_prof.presence_mode = c_pmode
+            local_prof.custom_status = c_cstatus
+            if isinstance(c_show_game, bool):
+                local_prof.show_playing_game = c_show_game
+            if c_theme and c_theme != local_prof.theme_name:
+                local_prof.theme_name = c_theme
+                db.set_setting("theme_name", c_theme)
+                theme_synced = True
+            if isinstance(c_custom, dict):
+                local_prof.custom_theme_colors = dict(c_custom)
+                db.set_setting("custom_theme_colors", dict(c_custom))
+                theme_synced = True
+            if isinstance(c_prefs, dict):
+                for pk in _PREF_SYNC_KEYS:
+                    if pk in c_prefs and c_prefs[pk] is not None:
+                        local_prof.preferences[pk] = c_prefs[pk]
+                        db.set_setting(pk, c_prefs[pk])
+            local_prof.profile_updated_at = c_upd
+        else:
+            # Backward-compatible fill-empty merge (legacy rows or equal/older cloud timestamp)
+            if c_name and (not c_upd or not local_prof.display_name):
+                local_prof.display_name = c_name
+            if c_color and not c_upd:
+                local_prof.avatar_color = c_color
+            if c_avatar and not local_prof.avatar_path:
+                local_prof.avatar_path = c_avatar
+            if c_frame and local_prof.avatar_frame in ("", "none") and c_frame != "none":
+                local_prof.avatar_frame = c_frame
+            if c_preset and not local_prof.avatar_preset:
+                local_prof.avatar_preset = c_preset
+            if c_bio and not local_prof.bio:
+                local_prof.bio = c_bio
+            if c_pmode in ("online", "away", "busy", "invisible") and not l_upd:
+                local_prof.presence_mode = c_pmode
+            if c_cstatus and not local_prof.custom_status and not l_upd:
+                local_prof.custom_status = c_cstatus
+            if isinstance(c_show_game, bool) and not l_upd:
+                local_prof.show_playing_game = c_show_game
+            if c_theme and local_prof.theme_name == "cyber_nebula" and c_theme != "cyber_nebula":
+                local_prof.theme_name = c_theme
+                db.set_setting("theme_name", c_theme)
+                theme_synced = True
+            if isinstance(c_custom, dict) and c_custom and not local_prof.custom_theme_colors:
+                local_prof.custom_theme_colors = dict(c_custom)
+                db.set_setting("custom_theme_colors", dict(c_custom))
+                theme_synced = True
+            if isinstance(c_prefs, dict):
+                for pk in _PREF_SYNC_KEYS:
+                    if pk in c_prefs and c_prefs[pk] is not None:
+                        if not local_prof.preferences.get(pk) and c_prefs[pk]:
+                            local_prof.preferences[pk] = c_prefs[pk]
+                            db.set_setting(pk, c_prefs[pk])
+            if c_upd and not l_upd:
+                local_prof.profile_updated_at = c_upd
+
+        if avatar_removed:
+            local_av = str(db.get_setting("account_avatar_local", "") or "").strip()
+            if local_av and Path(local_av).is_file():
+                try:
+                    Path(local_av).unlink()
+                except OSError:
+                    pass
+            db.set_setting("account_avatar_local", "")
+
+        save_profile_to_db(db, local_prof)
+        return theme_synced, avatar_removed
+
     def fetch_profile(self, db: GameDatabase) -> tuple[bool, str, Optional[UserProfile]]:
         cfg_err = self._validate_config()
         if cfg_err:
@@ -707,31 +1164,27 @@ class SupabaseSyncClient:
                 return False, f"Không tải được hồ sơ (HTTP {r.status_code}): {_extract_error(r)}", None
             rows = r.json() if r.text else []
             if rows and isinstance(rows[0], dict):
-                row = rows[0]
-                prof = UserProfile(
-                    user_id=sess.user_id,
-                    email=sess.email,
-                    display_name=str(row.get("display_name") or "").strip() or local_prof.display_name,
-                    avatar_color=str(row.get("avatar_color") or "").strip() or local_prof.avatar_color,
-                    avatar_path=str(row.get("avatar_path") or "").strip() or local_prof.avatar_path,
-                    bio=str(row.get("bio") or "").strip(),
-                    theme_name=str(row.get("theme_name") or local_prof.theme_name),
-                    custom_theme_colors=(
-                        dict(row.get("custom_theme_colors"))
-                        if isinstance(row.get("custom_theme_colors"), dict)
-                        else {}
-                    ),
-                    preferences=dict(row.get("preferences")) if isinstance(row.get("preferences"), dict) else {},
-                    last_synced_at=str(row.get("last_synced_at") or "").strip(),
-                )
+                self._apply_cloud_profile_row(db, local_prof, rows[0])
+                last_sync = str(rows[0].get("last_synced_at") or "").strip()
+                if last_sync:
+                    local_prof.last_synced_at = last_sync
+                    db.set_setting("supabase_last_sync", last_sync)
+                prof = local_prof
             else:
                 prof = UserProfile(
                     user_id=sess.user_id,
                     email=sess.email,
-                    display_name=local_prof.display_name or _fallback_display_name(sess.email),
+                    display_name=local_prof.display_name or sess.google_name or _fallback_display_name(sess.email),
+                    friend_code=local_prof.friend_code,
                     avatar_color=local_prof.avatar_color or "#38BDF8",
                     avatar_path=local_prof.avatar_path,
+                    avatar_frame=local_prof.avatar_frame,
+                    avatar_preset=local_prof.avatar_preset,
                     bio=local_prof.bio,
+                    presence_mode=local_prof.presence_mode,
+                    custom_status=local_prof.custom_status,
+                    show_playing_game=local_prof.show_playing_game,
+                    profile_updated_at=now_iso(),
                     theme_name=local_prof.theme_name,
                     custom_theme_colors=local_prof.custom_theme_colors,
                     preferences=local_prof.preferences,
@@ -747,14 +1200,33 @@ class SupabaseSyncClient:
                     theme_name=prof.theme_name,
                     custom_theme_colors=prof.custom_theme_colors,
                     preferences=prof.preferences,
+                    avatar_frame=prof.avatar_frame,
+                    avatar_preset=prof.avatar_preset,
+                    presence_mode=prof.presence_mode,
+                    custom_status=prof.custom_status,
+                    show_playing_game=prof.show_playing_game,
+                    profile_updated_at=prof.profile_updated_at,
                 )
-            save_profile_to_db(db, prof)
+                save_profile_to_db(db, prof)
+            if prof.avatar_path:
+                local_av = str(db.get_setting("account_avatar_local", "") or "").strip()
+                if not local_av or not Path(local_av).is_file():
+                    self.download_avatar(db, prof.avatar_path)
             return True, "Đã tải hồ sơ tài khoản.", prof
         except requests.RequestException as exc:
             return False, f"Lỗi mạng khi tải hồ sơ: {exc}", None
 
     def update_profile(
-        self, db: GameDatabase, display_name: str, avatar_color: str, bio: str
+        self,
+        db: GameDatabase,
+        display_name: str,
+        avatar_color: str,
+        bio: str,
+        avatar_frame: Optional[str] = None,
+        avatar_preset: Optional[str] = None,
+        presence_mode: Optional[str] = None,
+        custom_status: Optional[str] = None,
+        show_playing_game: Optional[bool] = None,
     ) -> tuple[bool, str, Optional[UserProfile]]:
         cfg_err = self._validate_config()
         if cfg_err:
@@ -766,6 +1238,12 @@ class SupabaseSyncClient:
         disp = (display_name or "").strip() or _fallback_display_name(sess.email)
         color = (avatar_color or "#38BDF8").strip()
         bio_clean = (bio or "").strip()
+        frame = (avatar_frame if avatar_frame is not None else local_prof.avatar_frame) or "none"
+        preset = (avatar_preset if avatar_preset is not None else local_prof.avatar_preset) or ""
+        pmode = presence_mode if presence_mode in ("online", "away", "busy", "invisible") else local_prof.presence_mode
+        cstatus = (custom_status if custom_status is not None else local_prof.custom_status).strip()[:80]
+        show_game = local_prof.show_playing_game if show_playing_game is None else bool(show_playing_game)
+        upd_ts = now_iso()
         try:
             r = self._upsert_profile_row(
                 access_token=sess.access_token,
@@ -777,6 +1255,13 @@ class SupabaseSyncClient:
                 theme_name=local_prof.theme_name,
                 custom_theme_colors=local_prof.custom_theme_colors,
                 preferences=local_prof.preferences,
+                avatar_frame=frame,
+                avatar_preset=preset,
+                presence_mode=pmode,
+                custom_status=cstatus,
+                show_playing_game=show_game,
+                profile_updated_at=upd_ts,
+                friend_code=local_prof.friend_code or None,
             )
             if r.status_code not in (200, 201, 204):
                 return False, f"Lưu hồ sơ thất bại (HTTP {r.status_code}): {_extract_error(r)}", None
@@ -784,9 +1269,16 @@ class SupabaseSyncClient:
                 user_id=sess.user_id,
                 email=sess.email,
                 display_name=disp,
+                friend_code=local_prof.friend_code,
                 avatar_color=color,
                 avatar_path=local_prof.avatar_path,
+                avatar_frame=frame,
+                avatar_preset=preset,
                 bio=bio_clean,
+                presence_mode=pmode,
+                custom_status=cstatus,
+                show_playing_game=show_game,
+                profile_updated_at=upd_ts,
                 theme_name=local_prof.theme_name,
                 custom_theme_colors=local_prof.custom_theme_colors,
                 preferences=local_prof.preferences,
@@ -798,20 +1290,22 @@ class SupabaseSyncClient:
             return False, f"Lỗi mạng khi lưu hồ sơ: {exc}", None
 
     # ---------- Supabase Storage: Avatars & Cloud Saves ----------
-    def upload_avatar(self, db: GameDatabase, image_path: Path) -> tuple[bool, str, str]:
+    def upload_avatar_bytes(
+        self,
+        db: GameDatabase,
+        jpeg_bytes: bytes,
+        avatar_frame: Optional[str] = None,
+        avatar_preset: Optional[str] = "",
+        avatar_color: Optional[str] = None,
+    ) -> tuple[bool, str, str]:
         cfg_err = self._validate_config()
         if cfg_err:
             return False, cfg_err, ""
-        src = Path(image_path)
-        if not src.is_file():
-            return False, "Không tìm thấy tệp ảnh đã chọn.", ""
+        if not jpeg_bytes:
+            return False, "Dữ liệu ảnh đại diện trống.", ""
         ok, msg, sess = self.ensure_valid_session(db)
         if not ok or sess is None:
             return False, msg, ""
-        try:
-            jpeg_bytes = prepare_avatar_jpeg_bytes(src, size=128)
-        except Exception as exc:
-            return False, f"Không thể xử lý ảnh đại diện: {exc}", ""
         remote_path = f"{sess.user_id}/avatar.jpg"
         try:
             r = self._http_call(
@@ -831,10 +1325,17 @@ class SupabaseSyncClient:
             AVATARS_DIR.mkdir(parents=True, exist_ok=True)
             local_file = AVATARS_DIR / f"{sess.user_id}.jpg"
             local_file.write_bytes(jpeg_bytes)
-            db.set_setting("account_avatar_path", remote_path)
-            db.set_setting("account_avatar_local", str(local_file))
             local_prof = load_profile_from_db(db)
             local_prof.avatar_path = remote_path
+            if avatar_frame is not None:
+                local_prof.avatar_frame = avatar_frame
+            if avatar_preset is not None:
+                local_prof.avatar_preset = avatar_preset
+            if avatar_color:
+                local_prof.avatar_color = avatar_color
+            local_prof.profile_updated_at = now_iso()
+            db.set_setting("account_avatar_local", str(local_file))
+            save_profile_to_db(db, local_prof)
             try:
                 self._upsert_profile_row(
                     access_token=sess.access_token,
@@ -846,12 +1347,42 @@ class SupabaseSyncClient:
                     theme_name=local_prof.theme_name,
                     custom_theme_colors=local_prof.custom_theme_colors,
                     preferences=local_prof.preferences,
+                    avatar_frame=local_prof.avatar_frame,
+                    avatar_preset=local_prof.avatar_preset,
+                    presence_mode=local_prof.presence_mode,
+                    custom_status=local_prof.custom_status,
+                    show_playing_game=local_prof.show_playing_game,
+                    profile_updated_at=local_prof.profile_updated_at,
+                    friend_code=local_prof.friend_code or None,
                 )
             except requests.RequestException:
                 pass
             return True, f"Đã cập nhật ảnh đại diện ({len(jpeg_bytes) / 1024:.1f} KB)!", str(local_file)
         except requests.RequestException as exc:
             return False, f"Lỗi mạng khi tải ảnh đại diện: {exc}", ""
+
+    def upload_avatar(self, db: GameDatabase, image_path: Path) -> tuple[bool, str, str]:
+        src = Path(image_path)
+        if not src.is_file():
+            return False, "Không tìm thấy tệp ảnh đã chọn.", ""
+        try:
+            jpeg_bytes = prepare_avatar_jpeg_bytes(src, size=128)
+        except Exception as exc:
+            return False, f"Không thể xử lý ảnh đại diện: {exc}", ""
+        return self.upload_avatar_bytes(db, jpeg_bytes, avatar_preset="")
+
+    def import_avatar_from_url(self, db: GameDatabase, avatar_url: str) -> tuple[bool, str, str]:
+        url = (avatar_url or "").strip()
+        if not url.startswith("https://"):
+            return False, "URL ảnh đại diện không hợp lệ.", ""
+        try:
+            r = self._http_call("get", url, timeout=min(self.timeout, 10.0))
+            if r.status_code != 200 or not r.content:
+                return False, "Không tải được ảnh đại diện từ Google.", ""
+            jpeg_bytes = prepare_avatar_jpeg_bytes_from_raw(r.content, size=160)
+        except Exception as exc:
+            return False, f"Không xử lý được ảnh đại diện Google: {exc}", ""
+        return self.upload_avatar_bytes(db, jpeg_bytes, avatar_preset="")
 
     def download_avatar(self, db: GameDatabase, avatar_path: str = "") -> Optional[str]:
         cfg_err = self._validate_config()
@@ -990,6 +1521,13 @@ class SupabaseSyncClient:
                 theme_name=local_prof.theme_name,
                 custom_theme_colors=local_prof.custom_theme_colors,
                 preferences=local_prof.preferences,
+                avatar_frame=local_prof.avatar_frame,
+                avatar_preset=local_prof.avatar_preset,
+                presence_mode=local_prof.presence_mode,
+                custom_status=local_prof.custom_status,
+                show_playing_game=local_prof.show_playing_game,
+                profile_updated_at=now_iso(),
+                friend_code=local_prof.friend_code or None,
             )
             return True, "Đã xóa ảnh đại diện khỏi Cloud."
         except requests.RequestException as exc:
@@ -1225,37 +1763,9 @@ class SupabaseSyncClient:
                 return False, _format_http_error(r_prof, "Tải hồ sơ thất bại"), stats
             prof_rows = r_prof.json() if r_prof.text else []
             if prof_rows and isinstance(prof_rows[0], dict):
-                pr = prof_rows[0]
-                c_name = str(pr.get("display_name") or "").strip()
-                c_color = str(pr.get("avatar_color") or "").strip()
-                c_avatar = str(pr.get("avatar_path") or "").strip()
-                c_bio = str(pr.get("bio") or "").strip()
-                c_theme = str(pr.get("theme_name") or "").strip()
-                c_custom = pr.get("custom_theme_colors")
-                c_prefs = pr.get("preferences")
-                if c_name:
-                    local_prof.display_name = c_name
-                if c_color:
-                    local_prof.avatar_color = c_color
-                if c_avatar:
-                    local_prof.avatar_path = c_avatar
-                if c_bio and not local_prof.bio:
-                    local_prof.bio = c_bio
-                if c_theme and local_prof.theme_name == "cyber_nebula" and c_theme != "cyber_nebula":
-                    local_prof.theme_name = c_theme
-                    db.set_setting("theme_name", c_theme)
+                t_synced, _ = self._apply_cloud_profile_row(db, local_prof, prof_rows[0])
+                if t_synced:
                     stats["theme_synced"] = True
-                if isinstance(c_custom, dict) and c_custom and not local_prof.custom_theme_colors:
-                    local_prof.custom_theme_colors = dict(c_custom)
-                    db.set_setting("custom_theme_colors", dict(c_custom))
-                    stats["theme_synced"] = True
-                if isinstance(c_prefs, dict):
-                    for pk in _PREF_SYNC_KEYS:
-                        if pk in c_prefs and c_prefs[pk] is not None:
-                            if not local_prof.preferences.get(pk) and c_prefs[pk]:
-                                local_prof.preferences[pk] = c_prefs[pk]
-                                db.set_setting(pk, c_prefs[pk])
-                save_profile_to_db(db, local_prof)
 
             # --- 2. PULL & merge folders ---
             r_folders = self._http_call(
@@ -1695,6 +2205,13 @@ class SupabaseSyncClient:
                 custom_theme_colors=local_prof.custom_theme_colors,
                 preferences=local_prof.preferences,
                 last_synced_at=sync_ts,
+                avatar_frame=local_prof.avatar_frame,
+                avatar_preset=local_prof.avatar_preset,
+                presence_mode=local_prof.presence_mode,
+                custom_status=local_prof.custom_status,
+                show_playing_game=local_prof.show_playing_game,
+                profile_updated_at=local_prof.profile_updated_at or sync_ts,
+                friend_code=local_prof.friend_code or None,
             )
             if rp_p.status_code not in (200, 201, 204):
                 return False, f"Cập nhật trạng thái hồ sơ thất bại (HTTP {rp_p.status_code}): {_extract_error(rp_p)}", stats

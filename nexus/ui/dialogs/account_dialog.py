@@ -1,27 +1,30 @@
 import os
+import threading
+import webbrowser
 from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
 from PyQt5.QtCore import Qt, QThread, pyqtSignal
-from PyQt5.QtGui import QPainter, QPainterPath, QPixmap
+from PyQt5.QtGui import QPixmap
 from PyQt5.QtWidgets import (
+    QApplication,
     QCheckBox,
     QDialog,
-    QFileDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
     QLineEdit,
     QMessageBox,
     QPushButton,
+    QScrollArea,
     QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
 
 from ... import APP_VERSION
-from ...config import ACCOUNT_AVATAR_COLORS, ASSETS_DIR
+from ...config import ACCOUNT_AVATAR_COLORS, ASSETS_DIR, PRESENCE_MODES
 from ...database import GameDatabase
 from ...supabase_sync import (
     SupabaseSyncClient,
@@ -31,43 +34,8 @@ from ...supabase_sync import (
     load_session_from_db,
     save_session_to_db,
 )
+from ..avatar_utils import avatar_contrast_text, draw_google_g_icon, render_avatar_pixmap
 from ..theme import get_current_theme
-
-
-def _make_round_photo(path_str: str, size: int = 54) -> Optional[QPixmap]:
-    if not path_str or not Path(path_str).is_file():
-        return None
-    src = QPixmap(path_str)
-    if src.isNull():
-        return None
-    w, h = src.width(), src.height()
-    side = min(w, h)
-    cropped = src.copy((w - side) // 2, (h - side) // 2, side, side).scaled(
-        size, size, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation
-    )
-    out = QPixmap(size, size)
-    out.fill(Qt.transparent)
-    p = QPainter(out)
-    p.setRenderHint(QPainter.Antialiasing, True)
-    p.setRenderHint(QPainter.SmoothPixmapTransform, True)
-    clip = QPainterPath()
-    clip.addEllipse(0, 0, size, size)
-    p.setClipPath(clip)
-    p.drawPixmap(0, 0, cropped)
-    p.end()
-    return out
-
-
-def _avatar_text_color(hex_color: str) -> str:
-    h = (hex_color or "#38BDF8").lstrip("#")
-    if len(h) != 6:
-        return "#0B0F17"
-    try:
-        r, g, b = int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
-        lum = 0.299 * r + 0.587 * g + 0.114 * b
-        return "#08101A" if lum >= 150 else "#F8FAFC"
-    except ValueError:
-        return "#0B0F17"
 
 
 def format_sync_time(iso_ts: str) -> str:
@@ -92,6 +60,7 @@ def format_sync_time(iso_ts: str) -> str:
 
 class _AccountWorker(QThread):
     done = pyqtSignal(str, bool, str, object)  # action, ok, message, payload
+    oauth_url_ready = pyqtSignal(str)
 
     def __init__(
         self,
@@ -101,8 +70,15 @@ class _AccountWorker(QThread):
         password: str = "",
         display_name: str = "",
         avatar_color: str = "#38BDF8",
+        avatar_frame: Optional[str] = None,
+        avatar_preset: Optional[str] = None,
         bio: str = "",
         image_path: str = "",
+        jpeg_bytes: bytes = b"",
+        presence_mode: Optional[str] = None,
+        custom_status: Optional[str] = None,
+        show_playing_game: Optional[bool] = None,
+        cancel_event: Optional[threading.Event] = None,
     ):
         super().__init__()
         self._action = action
@@ -111,8 +87,15 @@ class _AccountWorker(QThread):
         self._password = password
         self._display_name = display_name
         self._avatar_color = avatar_color
+        self._avatar_frame = avatar_frame
+        self._avatar_preset = avatar_preset
         self._bio = bio
         self._image_path = image_path
+        self._jpeg_bytes = jpeg_bytes
+        self._presence_mode = presence_mode
+        self._custom_status = custom_status
+        self._show_playing_game = show_playing_game
+        self._cancel_event = cancel_event
 
     def run(self):
         client = SupabaseSyncClient()
@@ -126,6 +109,31 @@ class _AccountWorker(QThread):
                 client.fetch_profile(self._db)
                 sync_ok, sync_msg, stats = client.sync_library(self._db, app_version=APP_VERSION, force=True)
                 final_msg = f"Đăng nhập thành công! {sync_msg}" if sync_ok else f"Đăng nhập thành công ({sync_msg})"
+                self.done.emit(self._action, True, final_msg, stats if sync_ok else {})
+            elif self._action == "google_signin":
+                def _on_url(url: str) -> None:
+                    self.oauth_url_ready.emit(url)
+                    try:
+                        webbrowser.open(url)
+                    except Exception:
+                        pass
+
+                ok, msg, sess, _auth_url = client.sign_in_with_google(
+                    open_browser_cb=_on_url,
+                    cancel_check=(lambda: bool(self._cancel_event and self._cancel_event.is_set())),
+                    timeout_sec=180.0,
+                )
+                if not ok or sess is None:
+                    self.done.emit(self._action, False, msg, None)
+                    return
+                save_session_to_db(self._db, sess)
+                client.fetch_profile(self._db)
+                if sess.google_name and not str(self._db.get_setting("account_display_name", "") or "").strip():
+                    self._db.set_setting("account_display_name", sess.google_name)
+                if sess.google_avatar_url and not str(self._db.get_setting("account_avatar_path", "") or "").strip():
+                    client.import_avatar_from_url(self._db, sess.google_avatar_url)
+                sync_ok, sync_msg, stats = client.sync_library(self._db, app_version=APP_VERSION, force=True)
+                final_msg = f"Đăng nhập Google thành công! {sync_msg}" if sync_ok else f"Đăng nhập Google thành công ({sync_msg})"
                 self.done.emit(self._action, True, final_msg, stats if sync_ok else {})
             elif self._action == "signup":
                 ok, msg, sess = client.sign_up(self._email, self._password, display_name=self._display_name)
@@ -156,18 +164,48 @@ class _AccountWorker(QThread):
             elif self._action == "upload_avatar":
                 ok, msg, local_path = client.upload_avatar(self._db, Path(self._image_path))
                 self.done.emit(self._action, ok, msg, local_path)
+            elif self._action == "upload_avatar_bytes":
+                ok, msg, local_path = client.upload_avatar_bytes(
+                    self._db,
+                    self._jpeg_bytes,
+                    avatar_frame=self._avatar_frame,
+                    avatar_preset=self._avatar_preset,
+                    avatar_color=self._avatar_color,
+                )
+                self.done.emit(self._action, ok, msg, local_path)
+            elif self._action == "import_google_avatar":
+                g_url = str(self._db.get_setting("account_google_avatar_url", "") or "").strip()
+                ok, msg, local_path = client.import_avatar_from_url(self._db, g_url)
+                if ok and self._avatar_frame is not None:
+                    self._db.set_setting("account_avatar_frame", self._avatar_frame)
+                self.done.emit(self._action, ok, msg, local_path)
             elif self._action == "delete_avatar":
                 ok, msg = client.delete_avatar(self._db)
                 self.done.emit(self._action, ok, msg, None)
             elif self._action == "update_profile":
                 ok, msg, prof = client.update_profile(
-                    self._db, self._display_name, self._avatar_color, self._bio
+                    self._db,
+                    self._display_name,
+                    self._avatar_color,
+                    self._bio,
+                    avatar_frame=self._avatar_frame,
+                    avatar_preset=self._avatar_preset,
+                    presence_mode=self._presence_mode,
+                    custom_status=self._custom_status,
+                    show_playing_game=self._show_playing_game,
                 )
                 self.done.emit(self._action, ok, msg, prof)
             elif self._action == "change_password":
                 ok, msg = client.change_password(self._db, self._password)
                 self.done.emit(self._action, ok, msg, None)
             elif self._action == "signout":
+                try:
+                    from ...social_sync import SocialSyncClient
+
+                    sc = SocialSyncClient(client)
+                    sc.mark_offline(self._db)
+                except Exception:
+                    pass
                 sess = load_session_from_db(self._db)
                 if sess and sess.access_token:
                     client.sign_out(sess.access_token)
@@ -185,9 +223,9 @@ class _AccountWorker(QThread):
 
 
 class _ChangePasswordDialog(QDialog):
-    def __init__(self, parent=None):
+    def __init__(self, is_google_user: bool = False, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("Đổi mật khẩu")
+        self.setWindowTitle("Đặt mật khẩu bổ sung" if is_google_user else "Đổi mật khẩu")
         self.setFixedWidth(360)
         self.new_password = ""
 
@@ -195,9 +233,15 @@ class _ChangePasswordDialog(QDialog):
         lay.setContentsMargins(18, 16, 18, 16)
         lay.setSpacing(10)
 
-        title = QLabel("Đặt mật khẩu mới")
+        title = QLabel("Đặt mật khẩu bổ sung" if is_google_user else "Đặt mật khẩu mới")
         title.setStyleSheet("font-size: 15px; font-weight: 800; color: #F8FAFC;")
         lay.addWidget(title)
+
+        if is_google_user:
+            hint = QLabel("Sau khi đặt mật khẩu, bạn có thể đăng nhập bằng cả Google lẫn Email/Mật khẩu.")
+            hint.setWordWrap(True)
+            hint.setStyleSheet("font-size: 11px; color: #94A3B8;")
+            lay.addWidget(hint)
 
         lbl1 = QLabel("Mật khẩu mới (ít nhất 6 ký tự)")
         lbl1.setStyleSheet("font-size: 12px; color: #94A3B8;")
@@ -257,16 +301,22 @@ class AccountDialog(QDialog):
         super().__init__(parent)
         self.db = db
         self._worker: Optional[_AccountWorker] = None
+        self._oauth_cancel_evt = threading.Event()
+        self._last_oauth_url = ""
         self._mode = "register" if initial_mode == "register" else "login"
         self._selected_color = str(self.db.get_setting("account_avatar_color", "#38BDF8") or "#38BDF8")
+        self._selected_frame = str(self.db.get_setting("account_avatar_frame", "none") or "none")
+        self._selected_preset = str(self.db.get_setting("account_avatar_preset", "") or "")
+        self._selected_presence = str(self.db.get_setting("account_presence_mode", "online") or "online")
         self._color_btns: dict[str, QPushButton] = {}
+        self._presence_btns: dict[str, QPushButton] = {}
 
         self.setWindowTitle("Tài khoản Nexus")
-        self.resize(484, 616)
-        self.setMinimumWidth(430)
+        self.resize(540, 660)
+        self.setMinimumWidth(480)
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(18, 16, 18, 16)
+        root.setContentsMargins(16, 14, 16, 14)
         root.setSpacing(0)
 
         self._stack = QStackedWidget()
@@ -285,8 +335,8 @@ class AccountDialog(QDialog):
         card = QFrame()
         card.setObjectName("MonitorCard")
         lay = QVBoxLayout(card)
-        lay.setContentsMargins(16, 14, 16, 14)
-        lay.setSpacing(9)
+        lay.setContentsMargins(14, 12, 14, 12)
+        lay.setSpacing(8)
         if title:
             lbl = QLabel(title)
             lbl.setStyleSheet("font-size: 10px; font-weight: 700; color: #7A88A8; letter-spacing: 0.7px;")
@@ -298,7 +348,7 @@ class AccountDialog(QDialog):
         page = QWidget()
         lay = QVBoxLayout(page)
         lay.setContentsMargins(4, 2, 4, 2)
-        lay.setSpacing(12)
+        lay.setSpacing(10)
 
         # Branded header
         hdr = QHBoxLayout()
@@ -320,13 +370,65 @@ class AccountDialog(QDialog):
         title_col.setSpacing(2)
         t_lbl = QLabel("Tài khoản Nexus")
         t_lbl.setStyleSheet("font-size: 18px; font-weight: 800; color: #F8FAFC;")
-        sub_lbl = QLabel("Lưu hồ sơ game thủ & đồng bộ thư viện mọi máy tính.")
+        sub_lbl = QLabel("Đồng bộ hồ sơ, kết bạn, chat 1-1 & thư viện mọi thiết bị.")
         sub_lbl.setWordWrap(True)
         sub_lbl.setStyleSheet("font-size: 12px; color: #94A3B8;")
         title_col.addWidget(t_lbl)
         title_col.addWidget(sub_lbl)
         hdr.addLayout(title_col, 1)
         lay.addLayout(hdr)
+
+        # Google OAuth 2.0 PKCE Button
+        self._btn_google = QPushButton("  Tiếp tục với Google")
+        self._btn_google.setIcon(draw_google_g_icon(18))
+        self._btn_google.setFixedHeight(40)
+        self._btn_google.setCursor(Qt.PointingHandCursor)
+        self._btn_google.setStyleSheet(
+            "QPushButton { background-color: #F8FAFC; color: #0F172A; border: 1px solid #CBD5E1; "
+            "border-radius: 10px; font-size: 13px; font-weight: 700; }"
+            "QPushButton:hover { background-color: #E2E8F0; }"
+            "QPushButton:disabled { background-color: #334155; color: #94A3B8; border-color: #475569; }"
+        )
+        self._btn_google.clicked.connect(self._on_google_signin)
+        lay.addWidget(self._btn_google)
+
+        # OAuth waiting action row (hidden unless Google browser flow is active)
+        self._oauth_wait_row = QWidget()
+        ow_lay = QHBoxLayout(self._oauth_wait_row)
+        ow_lay.setContentsMargins(0, 0, 0, 0)
+        ow_lay.setSpacing(6)
+        self._btn_reopen_browser = QPushButton("Mở lại trình duyệt")
+        self._btn_reopen_browser.setObjectName("SecondaryButton")
+        self._btn_reopen_browser.setFixedHeight(28)
+        self._btn_reopen_browser.setCursor(Qt.PointingHandCursor)
+        self._btn_reopen_browser.clicked.connect(
+            lambda: self._last_oauth_url and webbrowser.open(self._last_oauth_url)
+        )
+        self._btn_cancel_oauth = QPushButton("Hủy chờ Google")
+        self._btn_cancel_oauth.setObjectName("DangerButton")
+        self._btn_cancel_oauth.setFixedHeight(28)
+        self._btn_cancel_oauth.setCursor(Qt.PointingHandCursor)
+        self._btn_cancel_oauth.clicked.connect(self._on_cancel_google)
+        ow_lay.addWidget(self._btn_reopen_browser, 1)
+        ow_lay.addWidget(self._btn_cancel_oauth, 1)
+        self._oauth_wait_row.hide()
+        lay.addWidget(self._oauth_wait_row)
+
+        # Divider
+        div_row = QHBoxLayout()
+        div_row.setSpacing(8)
+        l1 = QFrame()
+        l1.setFrameShape(QFrame.HLine)
+        l1.setStyleSheet("color: #1E293B;")
+        div_lbl = QLabel("hoặc bằng Email")
+        div_lbl.setStyleSheet("font-size: 11px; color: #64748B;")
+        l2 = QFrame()
+        l2.setFrameShape(QFrame.HLine)
+        l2.setStyleSheet("color: #1E293B;")
+        div_row.addWidget(l1, 1)
+        div_row.addWidget(div_lbl)
+        div_row.addWidget(l2, 1)
+        lay.addLayout(div_row)
 
         # Segmented Login | Register toggle
         seg = QFrame()
@@ -410,13 +512,11 @@ class AccountDialog(QDialog):
 
         lay.addWidget(form_card)
 
-        # Inline status banner
         self._auth_status_lbl = QLabel("")
         self._auth_status_lbl.setWordWrap(True)
         self._auth_status_lbl.hide()
         lay.addWidget(self._auth_status_lbl)
 
-        # Primary submit button
         self._btn_auth_submit = QPushButton("Đăng nhập")
         self._btn_auth_submit.setObjectName("AccentButton")
         self._btn_auth_submit.setFixedHeight(40)
@@ -424,7 +524,6 @@ class AccountDialog(QDialog):
         self._btn_auth_submit.clicked.connect(self._submit_auth)
         lay.addWidget(self._btn_auth_submit)
 
-        # Utility links
         util_row = QHBoxLayout()
         self._btn_forgot = QPushButton("Quên mật khẩu?")
         self._btn_forgot.setObjectName("GhostButton")
@@ -448,7 +547,6 @@ class AccountDialog(QDialog):
         lay.addLayout(util_row)
 
         lay.addStretch()
-
         foot_note = QLabel("Dữ liệu game luôn lưu cục bộ trước — bạn có thể chơi hoàn toàn offline.")
         foot_note.setAlignment(Qt.AlignCenter)
         foot_note.setWordWrap(True)
@@ -459,24 +557,33 @@ class AccountDialog(QDialog):
     # ---------- Page 1: Gamer Profile & Sync Hub (Signed In) ----------
     def _build_profile_page(self) -> QWidget:
         page = QWidget()
-        lay = QVBoxLayout(page)
-        lay.setContentsMargins(4, 2, 4, 2)
-        lay.setSpacing(11)
+        outer = QVBoxLayout(page)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(8)
 
-        # Top Profile Hero Card
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        content = QWidget()
+        lay = QVBoxLayout(content)
+        lay.setContentsMargins(4, 2, 12, 4)
+        lay.setSpacing(10)
+
+        # Hero card
         hero_card, hl = self._card()
         hero_row = QHBoxLayout()
-        hero_row.setSpacing(14)
+        hero_row.setSpacing(12)
 
         self._avatar_circle = QLabel("N")
-        self._avatar_circle.setFixedSize(54, 54)
+        self._avatar_circle.setFixedSize(62, 62)
         self._avatar_circle.setAlignment(Qt.AlignCenter)
         hero_row.addWidget(self._avatar_circle)
 
         meta_col = QVBoxLayout()
         meta_col.setSpacing(2)
         name_row = QHBoxLayout()
-        name_row.setSpacing(8)
+        name_row.setSpacing(7)
         self._prof_name_lbl = QLabel("Game thủ")
         self._prof_name_lbl.setStyleSheet("font-size: 17px; font-weight: 800; color: #F8FAFC;")
         self._level_badge = QLabel("Lv.1")
@@ -489,25 +596,40 @@ class AccountDialog(QDialog):
         name_row.addWidget(self._prof_name_lbl)
         name_row.addWidget(self._level_badge)
         name_row.addStretch()
+
         self._prof_email_lbl = QLabel("")
-        self._prof_email_lbl.setStyleSheet("font-size: 12px; color: #94A3B8;")
+        self._prof_email_lbl.setStyleSheet("font-size: 11px; color: #94A3B8;")
+
+        code_row = QHBoxLayout()
+        code_row.setSpacing(6)
+        self._friend_code_lbl = QLabel("Mã bạn bè: ...")
+        self._friend_code_lbl.setStyleSheet("font-size: 11px; font-weight: 700; color: #38BDF8;")
+        self._btn_copy_code = QPushButton("Sao chép")
+        self._btn_copy_code.setFixedHeight(20)
+        self._btn_copy_code.setStyleSheet("padding: 0px 7px; font-size: 10px;")
+        self._btn_copy_code.setCursor(Qt.PointingHandCursor)
+        self._btn_copy_code.clicked.connect(self._on_copy_friend_code)
+        code_row.addWidget(self._friend_code_lbl)
+        code_row.addWidget(self._btn_copy_code)
+        code_row.addStretch()
+
         self._prof_sync_badge = QLabel("● Đã đồng bộ")
-        self._prof_sync_badge.setStyleSheet("font-size: 11px; font-weight: 700; color: #34D399;")
+        self._prof_sync_badge.setStyleSheet("font-size: 10px; font-weight: 700; color: #34D399;")
         meta_col.addLayout(name_row)
         meta_col.addWidget(self._prof_email_lbl)
+        meta_col.addLayout(code_row)
         meta_col.addWidget(self._prof_sync_badge)
         hero_row.addLayout(meta_col, 1)
 
         av_btn_col = QVBoxLayout()
         av_btn_col.setSpacing(4)
-        self._btn_upload_avatar = QPushButton("Đổi ảnh")
-        self._btn_upload_avatar.setObjectName("SecondaryButton")
-        self._btn_upload_avatar.setCursor(Qt.PointingHandCursor)
-        self._btn_upload_avatar.setFixedHeight(28)
-        self._btn_upload_avatar.setStyleSheet("padding: 2px 10px; font-size: 11px;")
-        self._btn_upload_avatar.setToolTip("Tải ảnh đại diện (tự nén 128×128 JPEG ~10 KB lên Supabase Storage)")
-        self._btn_upload_avatar.clicked.connect(self._on_pick_avatar_file)
-        av_btn_col.addWidget(self._btn_upload_avatar)
+        self._btn_customize_avatar = QPushButton("Tùy chỉnh Avatar")
+        self._btn_customize_avatar.setObjectName("AccentButton")
+        self._btn_customize_avatar.setCursor(Qt.PointingHandCursor)
+        self._btn_customize_avatar.setFixedHeight(29)
+        self._btn_customize_avatar.setStyleSheet("padding: 2px 10px; font-size: 11px; font-weight: 700;")
+        self._btn_customize_avatar.clicked.connect(self._on_open_avatar_customizer)
+        av_btn_col.addWidget(self._btn_customize_avatar)
 
         self._btn_delete_avatar = QPushButton("Xóa ảnh")
         self._btn_delete_avatar.setObjectName("DangerButton")
@@ -521,6 +643,38 @@ class AccountDialog(QDialog):
         hero_row.addLayout(av_btn_col)
         hl.addLayout(hero_row)
         lay.addWidget(hero_card)
+
+        # Presence & Privacy Card
+        pres_card, prl = self._card("TRẠNG THÁI & QUYỀN RIÊNG TƯ")
+        prow = QHBoxLayout()
+        prow.setSpacing(6)
+        for pkey in ("online", "away", "busy", "invisible"):
+            info = PRESENCE_MODES[pkey]
+            pb = QPushButton(info["label"])
+            pb.setCheckable(True)
+            pb.setFixedHeight(28)
+            pb.setCursor(Qt.PointingHandCursor)
+            pb.setToolTip(info["desc"])
+            pb.clicked.connect(lambda checked=False, k=pkey: self._pick_presence_mode(k))
+            self._presence_btns[pkey] = pb
+            prow.addWidget(pb, 1)
+        prl.addLayout(prow)
+
+        self._edit_custom_status = QLineEdit()
+        self._edit_custom_status.setMaxLength(80)
+        self._edit_custom_status.setPlaceholderText("Dòng trạng thái tùy chỉnh (VD: Đang leo rank TFT...)")
+        self._edit_custom_status.setMinimumHeight(31)
+        prl.addWidget(self._edit_custom_status)
+
+        self._chk_show_playing = QCheckBox("Hiện tên game đang chơi cho bạn bè")
+        self._chk_show_playing.setChecked(bool(self.db.get_setting("account_show_playing_game", True)))
+        prl.addWidget(self._chk_show_playing)
+
+        self._privacy_note_lbl = QLabel("")
+        self._privacy_note_lbl.setWordWrap(True)
+        self._privacy_note_lbl.setStyleSheet("font-size: 10px; color: #94A3B8;")
+        prl.addWidget(self._privacy_note_lbl)
+        lay.addWidget(pres_card)
 
         # Gamer Profile Editor Card
         prof_card, pl = self._card("HỒ SƠ GAME THỦ")
@@ -590,15 +744,16 @@ class AccountDialog(QDialog):
         sl.addWidget(self._btn_sync_now)
         lay.addWidget(sync_card)
 
-        # Inline status banner
         self._prof_status_lbl = QLabel("")
         self._prof_status_lbl.setWordWrap(True)
         self._prof_status_lbl.hide()
         lay.addWidget(self._prof_status_lbl)
 
         lay.addStretch()
+        scroll.setWidget(content)
+        outer.addWidget(scroll, 1)
 
-        # Bottom Security & Actions Row
+        # Fixed bottom footer
         foot = QHBoxLayout()
         foot.setSpacing(8)
         self._btn_change_pw = QPushButton("Đổi mật khẩu")
@@ -617,7 +772,7 @@ class AccountDialog(QDialog):
         btn_close.clicked.connect(self.accept)
         foot.addWidget(self._btn_signout)
         foot.addWidget(btn_close)
-        lay.addLayout(foot)
+        outer.addLayout(foot)
         return page
 
     # ---------- UI Helpers ----------
@@ -678,6 +833,34 @@ class AccountDialog(QDialog):
         self._sync_color_swatches()
         self._sync_avatar_circle(self._edit_display_name.text().strip() or self._prof_name_lbl.text())
 
+    def _pick_presence_mode(self, mode: str) -> None:
+        self._selected_presence = mode if mode in PRESENCE_MODES else "online"
+        self._sync_presence_buttons()
+        self._sync_avatar_circle(self._edit_display_name.text().strip() or self._prof_name_lbl.text())
+
+    def _sync_presence_buttons(self) -> None:
+        for pkey, btn in self._presence_btns.items():
+            sel = pkey == self._selected_presence
+            col = PRESENCE_MODES[pkey]["color"]
+            btn.setChecked(sel)
+            btn.setStyleSheet(
+                f"QPushButton {{ background-color: rgba(255,255,255,0.08); border: 1.5px solid {col}; "
+                f"border-radius: 7px; color: {col}; font-size: 11px; font-weight: 800; padding: 0px 4px; }}"
+                if sel
+                else "QPushButton { background-color: #162033; border: 1px solid #2A3752; "
+                "border-radius: 7px; color: #94A3B8; font-size: 11px; font-weight: 600; padding: 0px 4px; }"
+            )
+        is_inv = self._selected_presence == "invisible"
+        self._chk_show_playing.setEnabled(not is_inv)
+        if is_inv:
+            self._privacy_note_lbl.setText(
+                "Bảo mật server: Khi bật Ẩn trạng thái, máy chủ chỉ trả về Offline, ẩn game đang chơi và ngừng gửi heartbeat."
+            )
+            self._privacy_note_lbl.setStyleSheet("font-size: 10px; color: #38BDF8;")
+        else:
+            self._privacy_note_lbl.setText(PRESENCE_MODES[self._selected_presence]["desc"])
+            self._privacy_note_lbl.setStyleSheet("font-size: 10px; color: #94A3B8;")
+
     def _sync_color_swatches(self) -> None:
         for hex_col, btn in self._color_btns.items():
             selected = hex_col.lower() == self._selected_color.lower()
@@ -690,20 +873,32 @@ class AccountDialog(QDialog):
     def _sync_avatar_circle(self, display_name: str) -> None:
         local_av = str(self.db.get_setting("account_avatar_local", "") or "").strip()
         remote_av = str(self.db.get_setting("account_avatar_path", "") or "").strip()
-        pm = _make_round_photo(local_av, 54)
-        self._btn_delete_avatar.setVisible(bool(pm is not None or remote_av))
-        if pm is not None:
+        has_local_photo = bool(local_av and Path(local_av).is_file() and not self._selected_preset)
+        self._btn_delete_avatar.setVisible(bool(has_local_photo or remote_av))
+
+        if has_local_photo or self._selected_frame != "none" or self._selected_preset:
+            pm = render_avatar_pixmap(
+                60,
+                display_name=display_name,
+                avatar_color=self._selected_color,
+                photo_path=local_av if has_local_photo else "",
+                avatar_frame=self._selected_frame,
+                avatar_preset=self._selected_preset,
+                presence_dot=self._selected_presence,
+                dot_border_color=get_current_theme()["card"],
+            )
             self._avatar_circle.setPixmap(pm)
             self._avatar_circle.setText("")
-            self._avatar_circle.setStyleSheet("background: transparent; border-radius: 27px;")
+            self._avatar_circle.setStyleSheet("background: transparent;")
             return
+
         self._avatar_circle.clear()
         initial = (display_name.strip()[:1] or "N").upper()
-        fg = _avatar_text_color(self._selected_color)
+        fg = avatar_contrast_text(self._selected_color)
         self._avatar_circle.setText(initial)
         self._avatar_circle.setStyleSheet(
             f"background-color: {self._selected_color}; color: {fg}; "
-            "font-size: 22px; font-weight: 800; border-radius: 27px;"
+            "font-size: 24px; font-weight: 800; border-radius: 31px;"
         )
 
     def _update_devices_label(self, devices: list) -> None:
@@ -728,15 +923,28 @@ class AccountDialog(QDialog):
             return
         prof = load_profile_from_db(self.db)
         self._selected_color = prof.avatar_color or "#38BDF8"
+        self._selected_frame = prof.avatar_frame or "none"
+        self._selected_preset = prof.avatar_preset or ""
+        self._selected_presence = prof.presence_mode or "online"
         self._prof_name_lbl.setText(prof.display_name or "Game thủ")
         self._prof_email_lbl.setText(prof.email)
+        fc = prof.friend_code or "(Đang tạo mã...)"
+        self._friend_code_lbl.setText(f"Mã bạn bè: {fc}")
+        self._btn_copy_code.setEnabled(bool(prof.friend_code))
+
         last_txt = format_sync_time(prof.last_synced_at)
         self._prof_sync_badge.setText(f"● Đã đồng bộ • {last_txt}" if prof.last_synced_at else "● Sẵn sàng đồng bộ")
         self._edit_display_name.setText(prof.display_name)
         self._edit_bio.setText(prof.bio)
+        self._edit_custom_status.setText(prof.custom_status)
+        self._chk_show_playing.setChecked(bool(prof.show_playing_game))
         self._chk_auto_sync.blockSignals(True)
         self._chk_auto_sync.setChecked(bool(self.db.get_setting("account_auto_sync", True)))
         self._chk_auto_sync.blockSignals(False)
+        self._btn_change_pw.setText(
+            "Đặt mật khẩu bổ sung" if sess.auth_provider == "google" else "Đổi mật khẩu"
+        )
+        self._sync_presence_buttons()
         self._sync_color_swatches()
         self._sync_avatar_circle(prof.display_name)
 
@@ -754,13 +962,14 @@ class AccountDialog(QDialog):
         )
         self._stack.setCurrentIndex(1)
 
-    def _set_busy(self, busy: bool) -> None:
+    def _set_busy(self, busy: bool, oauth_wait: bool = False) -> None:
         for w in (
+            self._btn_google,
             self._tab_login,
             self._tab_register,
             self._btn_auth_submit,
             self._btn_forgot,
-            self._btn_upload_avatar,
+            self._btn_customize_avatar,
             self._btn_delete_avatar,
             self._btn_save_profile,
             self._btn_sync_now,
@@ -768,17 +977,43 @@ class AccountDialog(QDialog):
             self._btn_signout,
         ):
             w.setEnabled(not busy)
+        self._oauth_wait_row.setVisible(bool(busy and oauth_wait))
 
-    def _start_worker(self, action: str, banner_lbl: QLabel, loading_text: str, **kwargs) -> None:
+    def _start_worker(
+        self, action: str, banner_lbl: QLabel, loading_text: str, oauth_wait: bool = False, **kwargs
+    ) -> None:
         if self._worker is not None and self._worker.isRunning():
             return
-        self._set_busy(True)
+        self._set_busy(True, oauth_wait=oauth_wait)
         self._set_banner(banner_lbl, loading_text, "info")
         self._worker = _AccountWorker(action, self.db, **kwargs)
+        if oauth_wait:
+            self._worker.oauth_url_ready.connect(lambda u: setattr(self, "_last_oauth_url", u))
         self._worker.done.connect(self._on_worker_done)
         self._worker.start()
 
     # ---------- Action Handlers ----------
+    def _on_google_signin(self) -> None:
+        self._oauth_cancel_evt.clear()
+        self._last_oauth_url = ""
+        self._start_worker(
+            "google_signin",
+            self._auth_status_lbl,
+            "Đang mở trình duyệt để đăng nhập Google... (Chọn tài khoản xong app sẽ tự vào.)",
+            oauth_wait=True,
+            cancel_event=self._oauth_cancel_evt,
+        )
+
+    def _on_cancel_google(self) -> None:
+        self._oauth_cancel_evt.set()
+        self._set_banner(self._auth_status_lbl, "Đang hủy chờ đăng nhập Google...", "info")
+
+    def _on_copy_friend_code(self) -> None:
+        fc = str(self.db.get_setting("account_friend_code", "") or "").strip()
+        if fc:
+            QApplication.clipboard().setText(fc)
+            self._set_banner(self._prof_status_lbl, f"Đã sao chép mã bạn bè: {fc}", "success")
+
     def _submit_auth(self) -> None:
         email = self._edit_email.text().strip()
         pw = self._edit_password.text()
@@ -823,21 +1058,48 @@ class AccountDialog(QDialog):
             email=email,
         )
 
-    def _on_pick_avatar_file(self) -> None:
-        fp, _ = QFileDialog.getOpenFileName(
-            self,
-            "Chọn ảnh đại diện",
-            "",
-            "Ảnh (*.png *.jpg *.jpeg *.webp)",
+    def _on_open_avatar_customizer(self) -> None:
+        from .avatar_dialog import AvatarCustomizerDialog
+
+        local_av = str(self.db.get_setting("account_avatar_local", "") or "").strip()
+        remote_av = str(self.db.get_setting("account_avatar_path", "") or "").strip()
+        g_url = str(self.db.get_setting("account_google_avatar_url", "") or "").strip()
+        dlg = AvatarCustomizerDialog(
+            display_name=self._edit_display_name.text().strip() or self._prof_name_lbl.text(),
+            avatar_color=self._selected_color,
+            avatar_frame=self._selected_frame,
+            avatar_preset=self._selected_preset,
+            current_photo_path=local_av,
+            has_remote_photo=bool(remote_av),
+            google_avatar_url=g_url,
+            parent=self,
         )
-        if not fp:
+        if not dlg.exec_():
             return
-        self._start_worker(
-            "upload_avatar",
-            self._prof_status_lbl,
-            "Đang nén & tải ảnh đại diện...",
-            image_path=fp,
-        )
+        self._selected_color = dlg.result_color
+        self._selected_frame = dlg.result_frame
+        self._selected_preset = dlg.result_preset
+        if dlg.result_mode == "photo" and dlg.result_jpeg_bytes:
+            self._start_worker(
+                "upload_avatar_bytes",
+                self._prof_status_lbl,
+                "Đang nén & tải avatar mới lên Cloud...",
+                jpeg_bytes=dlg.result_jpeg_bytes,
+                avatar_frame=self._selected_frame,
+                avatar_preset="",
+                avatar_color=self._selected_color,
+            )
+        elif dlg.result_mode == "google":
+            self._start_worker(
+                "import_google_avatar",
+                self._prof_status_lbl,
+                "Đang nhập ảnh đại diện từ Google...",
+                avatar_frame=self._selected_frame,
+            )
+        elif dlg.result_mode == "delete_photo":
+            self._on_delete_avatar()
+        else:
+            self._on_save_profile()
 
     def _on_delete_avatar(self) -> None:
         self._start_worker("delete_avatar", self._prof_status_lbl, "Đang xóa ảnh đại diện...")
@@ -845,20 +1107,29 @@ class AccountDialog(QDialog):
     def _on_save_profile(self) -> None:
         disp = self._edit_display_name.text().strip()
         bio = self._edit_bio.text().strip()
+        cstatus = self._edit_custom_status.text().strip()[:80]
+        show_game = self._chk_show_playing.isChecked()
         self._start_worker(
             "update_profile",
             self._prof_status_lbl,
-            "Đang lưu hồ sơ...",
+            "Đang lưu hồ sơ & trạng thái...",
             display_name=disp,
             avatar_color=self._selected_color,
+            avatar_frame=self._selected_frame,
+            avatar_preset=self._selected_preset,
             bio=bio,
+            presence_mode=self._selected_presence,
+            custom_status=cstatus,
+            show_playing_game=show_game,
         )
 
     def _on_sync_now(self) -> None:
         self._start_worker("sync", self._prof_status_lbl, "Đang đồng bộ 2 chiều với máy chủ Nexus...")
 
     def _on_change_password(self) -> None:
-        dlg = _ChangePasswordDialog(self)
+        sess = load_session_from_db(self.db)
+        is_google = bool(sess and sess.auth_provider == "google")
+        dlg = _ChangePasswordDialog(is_google_user=is_google, parent=self)
         if dlg.exec_() and dlg.new_password:
             self._start_worker(
                 "change_password",
@@ -880,14 +1151,14 @@ class AccountDialog(QDialog):
         self._start_worker("signout", self._prof_status_lbl, "Đang đăng xuất...")
 
     def _on_worker_done(self, action: str, ok: bool, msg: str, payload) -> None:
-        self._set_busy(False)
+        self._set_busy(False, oauth_wait=False)
         if action == "load_devices":
             if ok and isinstance(payload, list):
                 self._update_devices_label(payload)
             return
-        if action in ("signin", "signup", "reset"):
+        if action in ("signin", "google_signin", "signup", "reset"):
             self._set_banner(self._auth_status_lbl, msg, "success" if ok else "error")
-            if ok and action == "signin":
+            if ok and action in ("signin", "google_signin"):
                 self._edit_password.clear()
                 self._set_banner(self._prof_status_lbl, msg, "success")
                 self._refresh_view()
@@ -915,7 +1186,7 @@ class AccountDialog(QDialog):
             self._set_banner(self._prof_status_lbl, msg, "success" if ok else "error")
             if ok:
                 self._refresh_view()
-                if action in ("update_profile", "upload_avatar", "delete_avatar"):
+                if action in ("update_profile", "upload_avatar", "upload_avatar_bytes", "import_google_avatar", "delete_avatar"):
                     self.account_changed.emit()
                 elif action == "sync":
                     self.account_changed.emit()
@@ -930,6 +1201,7 @@ class AccountDialog(QDialog):
                             self.library_changed.emit()
 
     def _stop_worker(self) -> None:
+        self._oauth_cancel_evt.set()
         if self._worker is not None and self._worker.isRunning():
             self._worker.wait(2500)
 

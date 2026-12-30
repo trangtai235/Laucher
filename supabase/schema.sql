@@ -421,15 +421,26 @@ on conflict (id) do update set
   file_size_limit = excluded.file_size_limit,
   allowed_mime_types = excluded.allowed_mime_types;
 
--- Storage RLS: nexus-media (per-user folder)
+-- Storage RLS: nexus-media (per-user folder + accepted friends read avatars)
 drop policy if exists "nexus_media_select_own" on storage.objects;
-create policy "nexus_media_select_own"
+drop policy if exists "nexus_media_select_own_or_friend" on storage.objects;
+create policy "nexus_media_select_own_or_friend"
 on storage.objects
 for select
 to authenticated
 using (
   bucket_id = 'nexus-media'
-  and (storage.foldername(name))[1] = (select auth.uid()::text)
+  and (
+    (storage.foldername(name))[1] = (select auth.uid()::text)
+    or exists (
+      select 1 from public.friendships f
+      where f.status = 'accepted'
+        and (
+          (f.requester_id = (select auth.uid()) and f.addressee_id::text = (storage.foldername(name))[1])
+          or (f.addressee_id = (select auth.uid()) and f.requester_id::text = (storage.foldername(name))[1])
+        )
+    )
+  )
 );
 
 drop policy if exists "nexus_media_insert_own" on storage.objects;
@@ -510,3 +521,152 @@ using (
   bucket_id = 'nexus-saves'
   and (storage.foldername(name))[1] = (select auth.uid()::text)
 );
+
+-- =====================================================================
+-- v0.4.0: Cross-device Profile, Social Directory, Friendships,
+--         Strict-Privacy Presence & 1-on-1 Direct Messages
+-- =====================================================================
+alter table public.profiles
+  add column if not exists friend_code text not null default '',
+  add column if not exists avatar_frame text not null default 'none',
+  add column if not exists avatar_preset text not null default '',
+  add column if not exists presence_mode text not null default 'online',
+  add column if not exists custom_status text not null default '',
+  add column if not exists show_playing_game boolean not null default true,
+  add column if not exists profile_updated_at timestamptz not null default pg_catalog.now();
+
+create unique index if not exists idx_profiles_friend_code_uniq
+  on public.profiles (lower(friend_code))
+  where friend_code <> '';
+
+create table if not exists public.social_directory (
+  user_id uuid primary key references auth.users(id) on delete cascade,
+  friend_code text not null,
+  display_name text not null default '',
+  avatar_color text not null default '#38BDF8',
+  avatar_frame text not null default 'none',
+  avatar_preset text not null default '',
+  gamer_level integer not null default 1,
+  updated_at timestamptz not null default pg_catalog.now()
+);
+
+create unique index if not exists idx_social_directory_code_uniq
+  on public.social_directory (lower(friend_code))
+  where friend_code <> '';
+
+create table if not exists public.friendships (
+  id bigint generated always as identity primary key,
+  requester_id uuid not null references auth.users(id) on delete cascade,
+  addressee_id uuid not null references auth.users(id) on delete cascade,
+  status text not null default 'pending' check (status in ('pending', 'accepted', 'blocked')),
+  created_at timestamptz not null default pg_catalog.now(),
+  updated_at timestamptz not null default pg_catalog.now(),
+  constraint friendships_no_self check (requester_id <> addressee_id)
+);
+
+create unique index if not exists idx_friendships_pair_uniq
+  on public.friendships (least(requester_id, addressee_id), greatest(requester_id, addressee_id));
+create index if not exists idx_friendships_requester_status on public.friendships (requester_id, status);
+create index if not exists idx_friendships_addressee_status on public.friendships (addressee_id, status);
+
+create table if not exists public.user_presence (
+  user_id uuid primary key references auth.users(id) on delete cascade,
+  visible_status text not null default 'offline' check (visible_status in ('online', 'away', 'busy', 'offline')),
+  custom_status text not null default '' check (char_length(custom_status) <= 80),
+  current_game text not null default '' check (char_length(current_game) <= 120),
+  bio text not null default '' check (char_length(bio) <= 240),
+  avatar_path text not null default '',
+  avatar_frame text not null default 'none',
+  avatar_preset text not null default '',
+  last_seen_at timestamptz,
+  updated_at timestamptz not null default pg_catalog.now()
+);
+
+create table if not exists public.direct_messages (
+  id bigint generated always as identity primary key,
+  sender_id uuid not null references auth.users(id) on delete cascade,
+  recipient_id uuid not null references auth.users(id) on delete cascade,
+  body text not null check (char_length(body) between 1 and 500),
+  msg_type text not null default 'text' check (msg_type in ('text', 'game_invite')),
+  meta jsonb not null default '{}'::jsonb,
+  read_at timestamptz,
+  created_at timestamptz not null default pg_catalog.now(),
+  constraint dm_no_self check (sender_id <> recipient_id)
+);
+
+create index if not exists idx_dm_pair_id
+  on public.direct_messages (least(sender_id, recipient_id), greatest(sender_id, recipient_id), id desc);
+create index if not exists idx_dm_sender_created on public.direct_messages (sender_id, created_at desc);
+create index if not exists idx_dm_recipient_created on public.direct_messages (recipient_id, created_at desc);
+create index if not exists idx_dm_recipient_unread
+  on public.direct_messages (recipient_id, sender_id)
+  where read_at is null;
+
+revoke all on table public.social_directory, public.friendships, public.user_presence, public.direct_messages from anon;
+grant select, insert, update, delete on table public.social_directory, public.friendships, public.user_presence, public.direct_messages to authenticated;
+grant usage, select on sequence public.friendships_id_seq, public.direct_messages_id_seq to authenticated;
+
+alter table public.social_directory enable row level security;
+alter table public.social_directory force row level security;
+alter table public.friendships enable row level security;
+alter table public.friendships force row level security;
+alter table public.user_presence enable row level security;
+alter table public.user_presence force row level security;
+alter table public.direct_messages enable row level security;
+alter table public.direct_messages force row level security;
+
+drop policy if exists social_directory_select_auth on public.social_directory;
+create policy social_directory_select_auth on public.social_directory for select to authenticated using (true);
+drop policy if exists social_directory_insert_own on public.social_directory;
+create policy social_directory_insert_own on public.social_directory for insert to authenticated with check ((select auth.uid()) = user_id);
+drop policy if exists social_directory_update_own on public.social_directory;
+create policy social_directory_update_own on public.social_directory for update to authenticated using ((select auth.uid()) = user_id) with check ((select auth.uid()) = user_id);
+drop policy if exists social_directory_delete_own on public.social_directory;
+create policy social_directory_delete_own on public.social_directory for delete to authenticated using ((select auth.uid()) = user_id);
+
+drop policy if exists friendships_select_participant on public.friendships;
+create policy friendships_select_participant on public.friendships for select to authenticated using ((select auth.uid()) = requester_id or (select auth.uid()) = addressee_id);
+drop policy if exists friendships_insert_requester on public.friendships;
+create policy friendships_insert_requester on public.friendships for insert to authenticated with check ((select auth.uid()) = requester_id and status in ('pending', 'blocked'));
+drop policy if exists friendships_update_participant on public.friendships;
+create policy friendships_update_participant on public.friendships for update to authenticated
+  using ((select auth.uid()) = requester_id or (select auth.uid()) = addressee_id)
+  with check (((select auth.uid()) = addressee_id and status in ('accepted', 'blocked')) or ((select auth.uid()) = requester_id and status = 'blocked'));
+drop policy if exists friendships_delete_participant on public.friendships;
+create policy friendships_delete_participant on public.friendships for delete to authenticated using ((select auth.uid()) = requester_id or (select auth.uid()) = addressee_id);
+
+drop policy if exists user_presence_select_self_or_friend on public.user_presence;
+create policy user_presence_select_self_or_friend on public.user_presence for select to authenticated
+  using (
+    (select auth.uid()) = user_id
+    or exists (
+      select 1 from public.friendships f
+      where f.status = 'accepted'
+        and ((f.requester_id = (select auth.uid()) and f.addressee_id = user_presence.user_id)
+          or (f.addressee_id = (select auth.uid()) and f.requester_id = user_presence.user_id))
+    )
+  );
+drop policy if exists user_presence_insert_own on public.user_presence;
+create policy user_presence_insert_own on public.user_presence for insert to authenticated with check ((select auth.uid()) = user_id);
+drop policy if exists user_presence_update_own on public.user_presence;
+create policy user_presence_update_own on public.user_presence for update to authenticated using ((select auth.uid()) = user_id) with check ((select auth.uid()) = user_id);
+drop policy if exists user_presence_delete_own on public.user_presence;
+create policy user_presence_delete_own on public.user_presence for delete to authenticated using ((select auth.uid()) = user_id);
+
+drop policy if exists dm_select_participant on public.direct_messages;
+create policy dm_select_participant on public.direct_messages for select to authenticated using ((select auth.uid()) = sender_id or (select auth.uid()) = recipient_id);
+drop policy if exists dm_insert_accepted_friend on public.direct_messages;
+create policy dm_insert_accepted_friend on public.direct_messages for insert to authenticated
+  with check (
+    (select auth.uid()) = sender_id
+    and exists (
+      select 1 from public.friendships f
+      where f.status = 'accepted'
+        and ((f.requester_id = (select auth.uid()) and f.addressee_id = direct_messages.recipient_id)
+          or (f.addressee_id = (select auth.uid()) and f.requester_id = direct_messages.recipient_id))
+    )
+  );
+drop policy if exists dm_update_recipient_read on public.direct_messages;
+create policy dm_update_recipient_read on public.direct_messages for update to authenticated using ((select auth.uid()) = recipient_id) with check ((select auth.uid()) = recipient_id);
+drop policy if exists dm_delete_sender on public.direct_messages;
+create policy dm_delete_sender on public.direct_messages for delete to authenticated using ((select auth.uid()) = sender_id);
