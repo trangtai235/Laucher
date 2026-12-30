@@ -25,7 +25,8 @@ from PyQt5.QtWidgets import QApplication
 from nexus import APP_VERSION
 from nexus.config import ASSETS_DIR, COVERS_DIR, ensure_directories
 from nexus.database import GameDatabase
-from nexus.models import Game, GameLauncherApp
+from nexus.models import Game, GameFolder, GameLauncherApp
+from nexus.ui.dialogs.folder_dialog import FolderEditorDialog, FolderManagerDialog
 from nexus.ui.dialogs.settings_dialog import SettingsDialog
 from nexus.ui.dialogs.update_dialog import UpdateDialog
 from nexus.ui.main_window import MainWindow
@@ -80,6 +81,11 @@ def main():
     db.add_game(Game(title="VALORANT", platform="riot", external_id="valorant.live", launch_type="exe", executable_path=r"D:\Riot Games\Riot Client\RiotClientServices.exe"))
     for i in range(1, 25):
         db.add_game(Game(title=f"Game Demo #{i}", platform="steam" if i % 2 == 0 else "epic", executable_path=rf"C:\Games\G{i}.exe"))
+
+    f_gta = db.add_folder(GameFolder(name="GTA & Roleplay", color="#F59E0B", description="Các game GTA & RP"))
+    f_riot = db.add_folder(GameFolder(name="Riot & TFT", color="#F43F5E", description="Liên Minh, ĐTCL, VALORANT"))
+    db.set_folder_games(f_gta.id, [1])
+    db.set_folder_games(f_riot.id, [2, 3, 4, 5, 6])
 
     win = MainWindow(db, app_icon=app_icon)
     win.resize(1360, 820)
@@ -160,10 +166,34 @@ def main():
     sd_gen.grab().save(str(OUT_DIR / "ui_v003_settings_general.png"))
     sd_gen.close()
 
+    # v0.0.4 Custom Folders screenshots
+    win.sidebar.select_folder(f_gta.id)
+    win._on_sidebar_filter("folder", f_gta.id)
+    win._select_game(1)
+    pump(app, 12)
+    win.grab().save(str(OUT_DIR / "ui_v004_main_folders.png"))
+
+    fm_dlg = FolderManagerDialog(db, initial_folder_id=f_riot.id, parent=win)
+    fm_dlg.show()
+    pump(app, 10)
+    fm_dlg.grab().save(str(OUT_DIR / "ui_v004_folder_manager.png"))
+    fm_dlg.close()
+
+    fe_dlg = FolderEditorDialog(
+        all_games=db.list_games(include_hidden=True),
+        folder=f_gta,
+        selected_game_ids={1},
+        parent=win,
+    )
+    fe_dlg.show()
+    pump(app, 10)
+    fe_dlg.grab().save(str(OUT_DIR / "ui_v004_folder_editor.png"))
+    fe_dlg.close()
+
     win._force_quit = True
     win._cleanup_resources()
     tmp_data.cleanup()
-    print("Rendered v0.0.3 screenshots to:", OUT_DIR)
+    print("Rendered v0.0.4 screenshots to:", OUT_DIR)
 
 
 if __name__ == "__main__":

@@ -110,6 +110,19 @@ DEFAULT_TAGS = [
     "Mô phỏng",
 ]
 
+FOLDER_COLORS = [
+    ("#38BDF8", "Xanh Cyan"),
+    ("#818CF8", "Tím Indigo"),
+    ("#A78BFA", "Tím Violet"),
+    ("#F43F5E", "Đỏ Crimson"),
+    ("#F59E0B", "Vàng Hổ Phách"),
+    ("#10B981", "Xanh Ngọc"),
+    ("#22C55E", "Xanh Lá"),
+    ("#EC4899", "Hồng Neon"),
+    ("#F97316", "Cam Gaming"),
+    ("#94A3B8", "Xám Bạc"),
+]
+
 LAUNCHER_CATEGORIES = {
     "store": "Cửa hàng Game",
     "client": "Client Game",

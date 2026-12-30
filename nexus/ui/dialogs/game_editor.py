@@ -22,18 +22,28 @@ from PyQt5.QtWidgets import (
 
 from ...config import COVERS_DIR, DEFAULT_TAGS, HEROES_DIR, ICONS_DIR, PLATFORMS
 from ...icon_extractor import cache_image_copy, extract_exe_icon
-from ...models import Game
+from ...models import Game, GameFolder
 from ...utils import clean_game_title
+from ..flow_layout import FlowLayout
 from .artwork_dialog import ArtworkDialog
 
 
 class GameEditorDialog(QDialog):
-    def __init__(self, game: Optional[Game] = None, parent=None):
+    def __init__(
+        self,
+        game: Optional[Game] = None,
+        parent=None,
+        all_folders: Optional[list[GameFolder]] = None,
+        selected_folder_ids: Optional[list[int]] = None,
+    ):
         super().__init__(parent)
         self._editing = game is not None
         self.result_game: Optional[Game] = None
         self._source_game = game
         self._icon_path = game.icon_path if game else ""
+        self._all_folders: list[GameFolder] = list(all_folders or [])
+        self.selected_folder_ids: list[int] = list(selected_folder_ids or [])
+        self._folder_chip_btns: dict[int, QPushButton] = {}
 
         self.setWindowTitle("Chỉnh sửa trò chơi" if self._editing else "Thêm trò chơi mới")
         self.resize(700, 790)
@@ -197,6 +207,32 @@ class GameEditorDialog(QDialog):
         cv.addLayout(chips_row2)
         form.addWidget(chips_wrap)
 
+        if self._all_folders:
+            fld_hint = QLabel("Thêm vào thư mục:")
+            fld_hint.setStyleSheet("font-size: 11px; color: #64748B;")
+            form.addWidget(fld_hint)
+
+            fld_wrap = QWidget()
+            fld_flow = FlowLayout(fld_wrap, margin=0, h_spacing=6, v_spacing=6)
+            sel_set = {int(fid) for fid in self.selected_folder_ids}
+            for f in self._all_folders:
+                if f.id is None:
+                    continue
+                safe_name = f.name.replace("&", "&&")
+                fb = QPushButton(f"● {safe_name}")
+                fb.setObjectName("ChipButton")
+                fb.setCheckable(True)
+                fb.setChecked(f.id in sel_set)
+                fb.setCursor(Qt.PointingHandCursor)
+                fb.setStyleSheet(
+                    f"QPushButton {{ border-color: {f.color}; }}"
+                    f"QPushButton:checked {{ background-color: {f.color}; color: #0B0F17; font-weight: 700; }}"
+                )
+                fb.clicked.connect(lambda checked=False, fid=f.id: self._toggle_folder_chip(fid, checked))
+                self._folder_chip_btns[f.id] = fb
+                fld_flow.addWidget(fb)
+            form.addWidget(fld_wrap)
+
         notes_lbl = QLabel("Ghi chú cá nhân")
         notes_lbl.setStyleSheet("font-size: 12px; color: #94A3B8; font-weight: 600;")
         form.addWidget(notes_lbl)
@@ -295,6 +331,13 @@ class GameEditorDialog(QDialog):
                 self.cover_edit.setText(dlg.selected_cover)
             if dlg.selected_hero:
                 self.hero_edit.setText(dlg.selected_hero)
+
+    def _toggle_folder_chip(self, folder_id: int, checked: bool) -> None:
+        if checked:
+            if folder_id not in self.selected_folder_ids:
+                self.selected_folder_ids.append(folder_id)
+        else:
+            self.selected_folder_ids = [fid for fid in self.selected_folder_ids if fid != folder_id]
 
     def _toggle_tag_chip(self, tag: str, checked: bool) -> None:
         current = [t.strip() for t in self.tags_edit.text().split(",") if t.strip()]

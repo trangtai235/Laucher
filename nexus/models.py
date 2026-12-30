@@ -60,10 +60,21 @@ class PlaySession:
 
 
 @dataclass
+class GameFolder:
+    id: Optional[int] = None
+    name: str = ""
+    color: str = "#38BDF8"
+    description: str = ""
+    sort_order: int = 0
+    created_at: str = field(default_factory=now_iso)
+
+
+@dataclass
 class FilterState:
-    collection: str = "all"  # all | recent | favorites | running | hidden
+    collection: str = "all"  # all | recent | favorites | running | hidden | launchers
     platform: Optional[str] = None
     tag: Optional[str] = None
+    folder_id: Optional[int] = None
     query: str = ""
     sort_by: str = "recent"  # recent | title_asc | title_desc | playtime | rating | added
 

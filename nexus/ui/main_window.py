@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Optional
 
 from PyQt5.QtCore import QPoint, Qt, QThread, QTimer, pyqtSignal
-from PyQt5.QtGui import QDragEnterEvent, QDropEvent, QIcon, QKeySequence
+from PyQt5.QtGui import QCursor, QDragEnterEvent, QDropEvent, QIcon, QKeySequence
 from PyQt5.QtWidgets import (
     QAction,
     QApplication,
@@ -20,6 +20,7 @@ from PyQt5.QtWidgets import (
     QPushButton,
     QScrollArea,
     QShortcut,
+    QSizePolicy,
     QStackedWidget,
     QVBoxLayout,
     QWidget,
@@ -33,7 +34,7 @@ from ..game_mode import GameModeController
 from ..hotkey import GlobalHotkeyManager
 from ..icon_extractor import extract_exe_icon, is_valid_image_file
 from ..launcher import GameLauncher
-from ..models import FilterState, Game, GameLauncherApp
+from ..models import FilterState, Game, GameFolder, GameLauncherApp
 from ..monitor import SystemMonitor
 from ..pixmap_cache import get_pixmap_cache
 from ..updater import UpdateCheckResult, check_for_updates, relaunch_app
@@ -157,6 +158,8 @@ class MainWindow(QMainWindow):
         self._games_cache: list[Game] = []
         self._search_index: dict[int, str] = {}
         self._launchers_cache: list[GameLauncherApp] = []
+        self._folders_cache: list[GameFolder] = []
+        self._folder_games_map: dict[int, set[int]] = {}
         self._filtered_games: list[Game] = []
         self._selected_game_id: Optional[int] = None
         self._rows_by_id: dict[int, GameListRow] = {}
@@ -252,6 +255,10 @@ class MainWindow(QMainWindow):
         self.sidebar.filter_changed.connect(self._on_sidebar_filter)
         self.sidebar.settings_clicked.connect(self._open_settings)
         self.sidebar.update_clicked.connect(lambda: self._open_update_dialog(force_check=True))
+        self.sidebar.create_folder_clicked.connect(lambda: self._open_create_folder())
+        self.sidebar.manage_folders_clicked.connect(lambda: self._open_folder_manager())
+        self.sidebar.edit_folder_requested.connect(self._open_edit_folder)
+        self.sidebar.delete_folder_requested.connect(self._delete_folder)
         main_row.addWidget(self.sidebar)
 
         # Center column
@@ -287,6 +294,11 @@ class MainWindow(QMainWindow):
         sub_bar = QHBoxLayout(self._sub_bar_widget)
         sub_bar.setContentsMargins(20, 10, 20, 4)
         sub_bar.setSpacing(8)
+        self._folder_dot_lbl = QLabel()
+        self._folder_dot_lbl.setFixedSize(10, 10)
+        self._folder_dot_lbl.hide()
+        sub_bar.addWidget(self._folder_dot_lbl)
+
         self._heading_lbl = QLabel("Tất cả game")
         self._heading_lbl.setStyleSheet("font-size: 16px; font-weight: 800; color: #F8FAFC;")
         self._count_lbl = QLabel("0 trò chơi")
@@ -296,6 +308,7 @@ class MainWindow(QMainWindow):
 
         self._btn_fetch_missing = QPushButton("Tải ảnh bìa thiếu")
         self._btn_fetch_missing.setObjectName("ChipButton")
+        self._btn_fetch_missing.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
         self._btn_fetch_missing.setCursor(Qt.PointingHandCursor)
         self._btn_fetch_missing.setToolTip("Tự động tìm & tải ảnh bìa từ Steam, Wikipedia và App Store")
         self._btn_fetch_missing.clicked.connect(self._fetch_missing_artwork)
@@ -307,6 +320,7 @@ class MainWindow(QMainWindow):
         # Card size segmented control
         self._size_group = QFrame()
         self._size_group.setObjectName("SegmentGroup")
+        self._size_group.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
         sz_layout = QHBoxLayout(self._size_group)
         sz_layout.setContentsMargins(3, 3, 3, 3)
         sz_layout.setSpacing(2)
@@ -327,6 +341,7 @@ class MainWindow(QMainWindow):
         # View mode segmented control
         vm_group = QFrame()
         vm_group.setObjectName("SegmentGroup")
+        vm_group.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
         vm_layout = QHBoxLayout(vm_group)
         vm_layout.setContentsMargins(3, 3, 3, 3)
         vm_layout.setSpacing(2)
@@ -351,6 +366,55 @@ class MainWindow(QMainWindow):
         sub_bar.addWidget(vm_group)
 
         center_col.addWidget(self._sub_bar_widget)
+
+        # Dedicated slim action row when viewing a custom folder
+        self._folder_bar_widget = QWidget()
+        f_bar = QHBoxLayout(self._folder_bar_widget)
+        f_bar.setContentsMargins(20, 2, 20, 6)
+        f_bar.setSpacing(8)
+
+        self._btn_folder_games = QPushButton("+ Thêm / Bớt game")
+        self._btn_folder_games.setObjectName("AccentButton")
+        self._btn_folder_games.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+        self._btn_folder_games.setStyleSheet("padding: 5px 12px; font-size: 12px; font-weight: 700; border-radius: 9px;")
+        self._btn_folder_games.setCursor(Qt.PointingHandCursor)
+        self._btn_folder_games.setToolTip("Chọn trò chơi đưa vào hoặc gỡ khỏi thư mục này")
+        self._btn_folder_games.clicked.connect(
+            lambda: self._filter.folder_id is not None and self._open_edit_folder(self._filter.folder_id)
+        )
+        self._btn_folder_games.hide()
+        f_bar.addWidget(self._btn_folder_games)
+
+        self._btn_folder_edit = QPushButton("Sửa thư mục")
+        self._btn_folder_edit.setObjectName("SecondaryButton")
+        self._btn_folder_edit.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+        self._btn_folder_edit.setStyleSheet("padding: 5px 11px; font-size: 12px; border-radius: 9px;")
+        self._btn_folder_edit.setCursor(Qt.PointingHandCursor)
+        self._btn_folder_edit.setToolTip("Đổi tên, màu sắc hoặc mô tả thư mục")
+        self._btn_folder_edit.clicked.connect(
+            lambda: self._filter.folder_id is not None and self._open_edit_folder(self._filter.folder_id)
+        )
+        self._btn_folder_edit.hide()
+        f_bar.addWidget(self._btn_folder_edit)
+
+        self._btn_folder_delete = QPushButton("Xóa thư mục")
+        self._btn_folder_delete.setObjectName("DangerButton")
+        self._btn_folder_delete.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+        self._btn_folder_delete.setStyleSheet("padding: 5px 11px; font-size: 12px; border-radius: 9px;")
+        self._btn_folder_delete.setCursor(Qt.PointingHandCursor)
+        self._btn_folder_delete.setToolTip("Xóa thư mục này (không xóa game gốc)")
+        self._btn_folder_delete.clicked.connect(
+            lambda: self._filter.folder_id is not None and self._delete_folder(self._filter.folder_id)
+        )
+        self._btn_folder_delete.hide()
+        f_bar.addWidget(self._btn_folder_delete)
+
+        self._folder_desc_lbl = QLabel("")
+        self._folder_desc_lbl.setStyleSheet("font-size: 12px; color: #7A88A8; padding-left: 6px;")
+        f_bar.addWidget(self._folder_desc_lbl, 1)
+        f_bar.addStretch()
+        self._folder_bar_widget.hide()
+        center_col.addWidget(self._folder_bar_widget)
 
         self._stack = QStackedWidget()
 
@@ -384,6 +448,9 @@ class MainWindow(QMainWindow):
         self._empty_state.add_clicked.connect(self._open_add_game)
         self._empty_state.folder_clicked.connect(self._quick_scan_folder)
         self._empty_state.reset_filter_clicked.connect(self._reset_filters)
+        self._empty_state.add_to_folder_clicked.connect(
+            lambda: self._filter.folder_id is not None and self._open_edit_folder(self._filter.folder_id)
+        )
         self._stack.addWidget(self._empty_state)
 
         # Page 3: Other Game Launchers Hub
@@ -414,6 +481,8 @@ class MainWindow(QMainWindow):
         self.detail_panel.open_folder_requested.connect(self._open_game_folder)
         self.detail_panel.hide_toggled.connect(self._toggle_hide_game)
         self.detail_panel.delete_requested.connect(self._delete_game)
+        self.detail_panel.folder_add_requested.connect(self._show_game_folder_menu)
+        self.detail_panel.folder_removed.connect(self._remove_game_from_folder)
         self.detail_panel.hide()
         main_row.addWidget(self.detail_panel)
 
@@ -480,6 +549,7 @@ class MainWindow(QMainWindow):
                     sel,
                     running=self.launcher.is_running(sel.id),
                     elapsed_seconds=self.launcher.get_elapsed_seconds(sel.id),
+                    folders=self._get_game_folders(sel.id),
                 )
 
     # ---------- Cloud Auto-Sync ----------
@@ -537,6 +607,9 @@ class MainWindow(QMainWindow):
     def reload_library(self, schedule_sync: bool = True) -> None:
         self._games_cache = self.db.list_games(include_hidden=True)
         self._launchers_cache = self.db.list_launchers(pinned_only=False)
+        self._folders_cache = self.db.list_folders()
+        self._folder_games_map = self.db.get_all_game_folder_map()
+        folder_counts = self.db.get_folder_counts(include_hidden=False)
         self._search_index = {
             g.id: normalize_search_text(f"{g.title} {' '.join(g.tags)} {g.platform} {g.notes}")
             for g in self._games_cache if g.id is not None
@@ -557,6 +630,7 @@ class MainWindow(QMainWindow):
             platform_counts=self.db.get_platform_counts(),
             tag_counts=self.db.get_all_tags(),
             launcher_count=len(self._launchers_cache),
+            folders=[(f, folder_counts.get(f.id, 0)) for f in self._folders_cache if f.id is not None],
         )
         self.tray.update_recent_games(self._games_cache)
         self.tray.update_launchers(self._launchers_cache)
@@ -580,6 +654,7 @@ class MainWindow(QMainWindow):
                     sel,
                     running=self.launcher.is_running(sel.id),
                     elapsed_seconds=self.launcher.get_elapsed_seconds(sel.id),
+                    folders=self._get_game_folders(sel.id),
                 )
             elif sel is None:
                 self._selected_game_id = None
@@ -591,14 +666,33 @@ class MainWindow(QMainWindow):
     def _get_game(self, game_id: int) -> Optional[Game]:
         return next((g for g in self._games_cache if g.id == game_id), None)
 
+    def _get_folder(self, folder_id: Optional[int]) -> Optional[GameFolder]:
+        if folder_id is None:
+            return None
+        return next((f for f in self._folders_cache if f.id == folder_id), None)
+
+    def _get_game_folders(self, game_id: Optional[int]) -> list[GameFolder]:
+        if game_id is None:
+            return []
+        return [
+            f for f in self._folders_cache
+            if f.id is not None and game_id in self._folder_games_map.get(f.id, set())
+        ]
+
     def _get_launcher(self, launcher_id: int) -> Optional[GameLauncherApp]:
         return next((l for l in self._launchers_cache if l.id == launcher_id), None)
 
     def _apply_filter_and_render(self) -> None:
         show_dock = bool(self.db.get_setting("show_launcher_dock", True))
-        if self._filter.collection == "launchers" and not self._filter.platform and not self._filter.tag:
+        if (
+            self._filter.collection == "launchers"
+            and not self._filter.platform
+            and not self._filter.tag
+            and self._filter.folder_id is None
+        ):
             self.launcher_dock.hide()
             self._sub_bar_widget.hide()
+            self._folder_bar_widget.hide()
             self.detail_panel.hide()
             self._stack.setCurrentIndex(3)
             return
@@ -609,6 +703,7 @@ class MainWindow(QMainWindow):
         f = self._filter
         running_ids = self.launcher.running_game_ids()
         heading = "Tất cả game"
+        active_folder: Optional[GameFolder] = None
 
         if f.collection == "hidden":
             pool = [g for g in self._games_cache if g.is_hidden]
@@ -625,6 +720,16 @@ class MainWindow(QMainWindow):
                 pool = [g for g in pool if g.id in running_ids]
                 heading = "Đang chạy"
 
+        if f.folder_id is not None:
+            active_folder = self._get_folder(f.folder_id)
+            if active_folder is None:
+                f.folder_id = None
+                self.sidebar.select_collection("all")
+            else:
+                member_ids = self._folder_games_map.get(active_folder.id, set())
+                pool = [g for g in pool if g.id in member_ids]
+                heading = active_folder.name
+
         if f.platform:
             pool = [g for g in pool if g.platform == f.platform]
             heading = get_platform_info(f.platform)["label"]
@@ -632,6 +737,22 @@ class MainWindow(QMainWindow):
         if f.tag:
             pool = [g for g in pool if any(t.lower() == f.tag.lower() for t in g.tags)]
             heading = f"Thể loại: {f.tag}"
+
+        in_folder = active_folder is not None
+        self._folder_dot_lbl.setVisible(in_folder)
+        if in_folder and active_folder is not None:
+            self._folder_dot_lbl.setStyleSheet(
+                f"background-color: {active_folder.color or '#38BDF8'}; border-radius: 5px;"
+            )
+            self._folder_desc_lbl.setText(active_folder.description or "")
+            self._folder_desc_lbl.setVisible(bool(active_folder.description))
+        else:
+            self._folder_desc_lbl.clear()
+            self._folder_desc_lbl.hide()
+        self._folder_bar_widget.setVisible(in_folder)
+        self._btn_folder_games.setVisible(in_folder)
+        self._btn_folder_edit.setVisible(in_folder)
+        self._btn_folder_delete.setVisible(in_folder)
 
         q_norm = normalize_search_text(f.query)
         if q_norm:
@@ -672,7 +793,11 @@ class MainWindow(QMainWindow):
 
         if not self._filtered_games:
             has_any = len(self._games_cache) > 0
-            self._empty_state.set_mode(filter_empty=has_any)
+            active_folder = self._get_folder(self._filter.folder_id)
+            if active_folder is not None and not self._filter.query.strip():
+                self._empty_state.set_mode(filter_empty=True, folder_name=active_folder.name)
+            else:
+                self._empty_state.set_mode(filter_empty=has_any)
             self._stack.setCurrentIndex(2)
             return
 
@@ -746,6 +871,7 @@ class MainWindow(QMainWindow):
                     cached,
                     running=self.launcher.is_running(game_id),
                     elapsed_seconds=self.launcher.get_elapsed_seconds(game_id),
+                    folders=self._get_game_folders(game_id),
                 )
 
     def _on_auto_art_finished(self, updated: int, total: int) -> None:
@@ -759,8 +885,12 @@ class MainWindow(QMainWindow):
     def _on_sidebar_filter(self, kind: str, value) -> None:
         self._filter.platform = None
         self._filter.tag = None
+        self._filter.folder_id = None
         if kind == "collection":
             self._filter.collection = str(value)
+        elif kind == "folder":
+            self._filter.collection = "all"
+            self._filter.folder_id = int(value)
         elif kind == "platform":
             self._filter.collection = "all"
             self._filter.platform = str(value)
@@ -772,6 +902,7 @@ class MainWindow(QMainWindow):
     def _open_launchers_hub(self) -> None:
         self._filter.platform = None
         self._filter.tag = None
+        self._filter.folder_id = None
         self._filter.collection = "launchers"
         self.sidebar.select_collection("launchers")
         self._apply_filter_and_render()
@@ -817,9 +948,143 @@ class MainWindow(QMainWindow):
         self._filter.collection = "all"
         self._filter.platform = None
         self._filter.tag = None
+        self._filter.folder_id = None
         self._filter.query = ""
         self.sidebar.select_collection("all")
         self._apply_filter_and_render()
+
+    # ---------- Custom Game Folders Actions ----------
+    def _open_create_folder(self, initial_game_id: Optional[int] = None) -> None:
+        from .dialogs.folder_dialog import FolderEditorDialog
+
+        init_ids = {initial_game_id} if initial_game_id is not None else set()
+        dlg = FolderEditorDialog(
+            all_games=self._games_cache,
+            folder=None,
+            selected_game_ids=init_ids,
+            existing_names={f.name for f in self._folders_cache},
+            parent=self,
+        )
+        if dlg.exec_() and dlg.result_folder is not None:
+            created = self.db.add_folder(dlg.result_folder)
+            if created.id is not None:
+                self.db.set_folder_games(created.id, dlg.result_game_ids)
+                if initial_game_id is None:
+                    self._filter.collection = "all"
+                    self._filter.platform = None
+                    self._filter.tag = None
+                    self._filter.folder_id = created.id
+                    self.sidebar.select_folder(created.id)
+            self.reload_library()
+            self.show_toast(
+                f"Đã tạo thư mục '{created.name}' ({len(dlg.result_game_ids)} trò chơi)!",
+                "success",
+            )
+
+    def _open_edit_folder(self, folder_id: int) -> None:
+        from .dialogs.folder_dialog import FolderEditorDialog
+
+        folder = self.db.get_folder(folder_id)
+        if not folder:
+            return
+        cur_ids = self.db.get_folder_game_ids(folder_id)
+        dlg = FolderEditorDialog(
+            all_games=self._games_cache,
+            folder=folder,
+            selected_game_ids=cur_ids,
+            existing_names={f.name for f in self._folders_cache},
+            parent=self,
+        )
+        if dlg.exec_() and dlg.result_folder is not None:
+            self.db.update_folder(dlg.result_folder)
+            self.db.set_folder_games(folder_id, dlg.result_game_ids)
+            self.reload_library()
+            self.show_toast(
+                f"Đã cập nhật thư mục '{dlg.result_folder.name}' ({len(dlg.result_game_ids)} trò chơi)",
+                "success",
+            )
+
+    def _open_folder_manager(self, initial_folder_id: Optional[int] = None) -> None:
+        from .dialogs.folder_dialog import FolderManagerDialog
+
+        dlg = FolderManagerDialog(
+            self.db,
+            initial_folder_id=(initial_folder_id if initial_folder_id is not None else self._filter.folder_id),
+            parent=self,
+        )
+        dlg.folders_changed.connect(self.reload_library)
+        dlg.exec_()
+        self.reload_library()
+
+    def _delete_folder(self, folder_id: int) -> None:
+        folder = self._get_folder(folder_id) or self.db.get_folder(folder_id)
+        if not folder:
+            return
+        ans = QMessageBox.question(
+            self,
+            "Xóa thư mục",
+            f"Xóa thư mục '{folder.name}'?\n(Các trò chơi bên trong vẫn được giữ nguyên trong 'Tất cả game'.)",
+            QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.No,
+        )
+        if ans == QMessageBox.Yes:
+            self.db.delete_folder(folder_id)
+            if self._filter.folder_id == folder_id:
+                self._filter.folder_id = None
+                self._filter.collection = "all"
+                self.sidebar.select_collection("all")
+            self.reload_library()
+            self.show_toast(f"Đã xóa thư mục '{folder.name}'", "info")
+
+    def _toggle_game_in_folder(self, game_id: int, folder_id: int) -> None:
+        folder = self._get_folder(folder_id)
+        game = self._get_game(game_id)
+        if not folder or not game:
+            return
+        if game_id in self._folder_games_map.get(folder_id, set()):
+            self.db.remove_game_from_folder(game_id, folder_id)
+            self.show_toast(f"Đã gỡ '{game.title}' khỏi '{folder.name}'", "info")
+        else:
+            self.db.add_game_to_folder(game_id, folder_id)
+            self.show_toast(f"Đã thêm '{game.title}' vào '{folder.name}'", "success")
+        self.reload_library()
+
+    def _remove_game_from_folder(self, game_id: int, folder_id: int) -> None:
+        folder = self._get_folder(folder_id)
+        game = self._get_game(game_id)
+        self.db.remove_game_from_folder(game_id, folder_id)
+        self.reload_library()
+        if folder and game:
+            self.show_toast(f"Đã gỡ '{game.title}' khỏi '{folder.name}'", "info")
+
+    def _populate_folder_menu(self, menu: QMenu, game_id: int) -> None:
+        from .dialogs.folder_dialog import make_color_dot_icon
+
+        if self._folders_cache:
+            for f in self._folders_cache:
+                if f.id is None:
+                    continue
+                act = QAction(make_color_dot_icon(f.color, 10), f.name.replace("&", "&&"), menu)
+                act.setCheckable(True)
+                act.setChecked(game_id in self._folder_games_map.get(f.id, set()))
+                act.triggered.connect(
+                    lambda checked=False, gid=game_id, fid=f.id: self._toggle_game_in_folder(gid, fid)
+                )
+                menu.addAction(act)
+            menu.addSeparator()
+
+        a_new = QAction("+ Tạo thư mục mới và thêm game này...", menu)
+        a_new.triggered.connect(lambda: self._open_create_folder(initial_game_id=game_id))
+        menu.addAction(a_new)
+
+        a_mgr = QAction("Quản lý thư mục...", menu)
+        a_mgr.triggered.connect(lambda: self._open_folder_manager())
+        menu.addAction(a_mgr)
+
+    def _show_game_folder_menu(self, game_id: int) -> None:
+        menu = QMenu(self)
+        self._populate_folder_menu(menu, game_id)
+        menu.exec_(QCursor.pos())
 
     # ---------- Game Launchers Actions ----------
     def _open_launcher_app(self, launcher_id: int) -> None:
@@ -964,6 +1229,7 @@ class MainWindow(QMainWindow):
                 g,
                 running=self.launcher.is_running(game_id),
                 elapsed_seconds=self.launcher.get_elapsed_seconds(game_id),
+                folders=self._get_game_folders(game_id),
             )
 
     def _close_detail_panel(self) -> None:
@@ -1123,6 +1389,20 @@ class MainWindow(QMainWindow):
         a_folder.triggered.connect(lambda: self._open_game_folder(game_id))
         menu.addAction(a_folder)
 
+        fld_menu = QMenu("Thư mục", menu)
+        self._populate_folder_menu(fld_menu, game_id)
+        menu.addMenu(fld_menu)
+
+        if self._filter.folder_id is not None:
+            active_folder = self._get_folder(self._filter.folder_id)
+            if active_folder is not None and active_folder.id is not None:
+                safe_fname = active_folder.name.replace("&", "&&")
+                a_rem_f = QAction(f"Gỡ khỏi thư mục '{safe_fname}'", menu)
+                a_rem_f.triggered.connect(
+                    lambda gid=game_id, fid=active_folder.id: self._remove_game_from_folder(gid, fid)
+                )
+                menu.addAction(a_rem_f)
+
         menu.addSeparator()
         a_art = QAction("Đổi / Tìm ảnh bìa online", menu)
         a_art.triggered.connect(lambda: self._open_artwork_for_game(game_id))
@@ -1147,9 +1427,17 @@ class MainWindow(QMainWindow):
     def _open_add_game(self) -> None:
         from .dialogs.game_editor import GameEditorDialog
 
-        dlg = GameEditorDialog(None, self)
+        init_fids = [self._filter.folder_id] if self._filter.folder_id is not None else []
+        dlg = GameEditorDialog(
+            None,
+            self,
+            all_folders=self._folders_cache,
+            selected_folder_ids=init_fids,
+        )
         if dlg.exec_() and dlg.result_game:
             saved = self.db.add_game(dlg.result_game)
+            if saved.id is not None and dlg.selected_folder_ids:
+                self.db.set_game_folders(saved.id, dlg.selected_folder_ids)
             self.reload_library()
             if saved.id is not None:
                 self._select_game(saved.id)
@@ -1161,9 +1449,16 @@ class MainWindow(QMainWindow):
         g = self._get_game(game_id)
         if not g:
             return
-        dlg = GameEditorDialog(g, self)
+        cur_fids = self.db.get_game_folder_ids(game_id)
+        dlg = GameEditorDialog(
+            g,
+            self,
+            all_folders=self._folders_cache,
+            selected_folder_ids=cur_fids,
+        )
         if dlg.exec_() and dlg.result_game:
             self.db.update_game(dlg.result_game)
+            self.db.set_game_folders(game_id, dlg.selected_folder_ids)
             if dlg.result_game.cover_path:
                 get_pixmap_cache().invalidate(dlg.result_game.cover_path)
             self.reload_library()
@@ -1381,7 +1676,9 @@ class MainWindow(QMainWindow):
                 install_dir=inst_dir,
                 icon_path=icon_out or "",
             )
-            self.db.add_game(g)
+            saved_g = self.db.add_game(g)
+            if saved_g.id is not None and self._filter.folder_id is not None:
+                self.db.add_game_to_folder(saved_g.id, self._filter.folder_id)
             added += 1
 
         if added > 0:

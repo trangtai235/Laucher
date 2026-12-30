@@ -4,9 +4,11 @@ from typing import Optional
 from PyQt5.QtCore import Qt, pyqtSignal
 from PyQt5.QtGui import QPixmap
 from PyQt5.QtWidgets import (
+    QAction,
     QFrame,
     QHBoxLayout,
     QLabel,
+    QMenu,
     QProgressBar,
     QPushButton,
     QScrollArea,
@@ -16,7 +18,7 @@ from PyQt5.QtWidgets import (
 
 from ... import APP_VERSION
 from ...config import ASSETS_DIR, get_platform_info
-from ...models import SystemStats
+from ...models import GameFolder, SystemStats
 from ..theme import get_current_theme
 
 
@@ -75,16 +77,20 @@ class _NavButton(QPushButton):
 
 
 class Sidebar(QWidget):
-    filter_changed = pyqtSignal(str, object)  # kind ('collection'|'platform'|'tag'), value
+    filter_changed = pyqtSignal(str, object)  # kind ('collection'|'folder'|'platform'|'tag'), value
     settings_clicked = pyqtSignal()
     update_clicked = pyqtSignal()
+    create_folder_clicked = pyqtSignal()
+    manage_folders_clicked = pyqtSignal()
+    edit_folder_requested = pyqtSignal(int)
+    delete_folder_requested = pyqtSignal(int)
 
     def __init__(self, parent: Optional[QWidget] = None):
         super().__init__(parent)
         self.setObjectName("Sidebar")
         self.setFixedWidth(222)
         self._buttons: list[_NavButton] = []
-        self._active_key: tuple[str, str] = ("collection", "all")
+        self._active_key: tuple[str, object] = ("collection", "all")
         self._has_update = False
         self._upd_badge_text = f"v{APP_VERSION}"
 
@@ -148,6 +154,43 @@ class Sidebar(QWidget):
         self._btn_running.hide()
         self._btn_hidden.hide()
         self._btn_all.setChecked(True)
+
+        # Dynamic Custom Folders container
+        folder_hdr = QHBoxLayout()
+        folder_hdr.setContentsMargins(0, 12, 2, 0)
+        folder_hdr.setSpacing(4)
+        self._folder_section_lbl = QLabel("THƯ MỤC")
+        self._folder_section_lbl.setObjectName("SectionLabel")
+        folder_hdr.addWidget(self._folder_section_lbl)
+        folder_hdr.addStretch()
+
+        btn_manage_f = QPushButton("Quản lý")
+        btn_manage_f.setObjectName("GhostButton")
+        btn_manage_f.setCursor(Qt.PointingHandCursor)
+        btn_manage_f.setToolTip("Quản lý thư mục và thêm / bớt trò chơi")
+        btn_manage_f.setStyleSheet(
+            "QPushButton { font-size: 11px; color: #7A88A8; padding: 1px 4px; border: none; }"
+            "QPushButton:hover { color: #38BDF8; }"
+        )
+        btn_manage_f.clicked.connect(self.manage_folders_clicked.emit)
+        folder_hdr.addWidget(btn_manage_f)
+
+        btn_add_f = QPushButton("+")
+        btn_add_f.setObjectName("GhostButton")
+        btn_add_f.setFixedSize(20, 20)
+        btn_add_f.setCursor(Qt.PointingHandCursor)
+        btn_add_f.setToolTip("Tạo thư mục mới")
+        btn_add_f.setStyleSheet(
+            "QPushButton { font-size: 14px; font-weight: 700; color: #7A88A8; padding: 0px; border-radius: 5px; border: none; }"
+            "QPushButton:hover { color: #38BDF8; background-color: rgba(56,189,248,0.12); }"
+        )
+        btn_add_f.clicked.connect(self.create_folder_clicked.emit)
+        folder_hdr.addWidget(btn_add_f)
+
+        self._nav_layout.addLayout(folder_hdr)
+        self._folder_layout = QVBoxLayout()
+        self._folder_layout.setSpacing(3)
+        self._nav_layout.addLayout(self._folder_layout)
 
         # Dynamic Platforms container
         self._plat_section_lbl = QLabel("NỀN TẢNG")
@@ -283,11 +326,25 @@ class Sidebar(QWidget):
         self._buttons.append(btn)
         return btn
 
-    def _on_nav_clicked(self, kind: str, value: str, clicked_btn: _NavButton) -> None:
+    def _on_nav_clicked(self, kind: str, value: object, clicked_btn: _NavButton) -> None:
         self._active_key = (kind, value)
         for b in self._buttons:
             b.setChecked(b is clicked_btn)
         self.filter_changed.emit(kind, value)
+
+    def _show_folder_context_menu(self, folder_id: int, btn: QPushButton, pos) -> None:
+        menu = QMenu(self)
+        a_games = QAction("Thêm / bớt trò chơi...", menu)
+        a_games.triggered.connect(lambda: self.edit_folder_requested.emit(folder_id))
+        menu.addAction(a_games)
+        a_edit = QAction("Chỉnh sửa thư mục...", menu)
+        a_edit.triggered.connect(lambda: self.edit_folder_requested.emit(folder_id))
+        menu.addAction(a_edit)
+        menu.addSeparator()
+        a_del = QAction("Xóa thư mục", menu)
+        a_del.triggered.connect(lambda: self.delete_folder_requested.emit(folder_id))
+        menu.addAction(a_del)
+        menu.exec_(btn.mapToGlobal(pos))
 
     def _clear_layout(self, layout: QVBoxLayout) -> None:
         while layout.count():
@@ -309,6 +366,7 @@ class Sidebar(QWidget):
         platform_counts: dict[str, int],
         tag_counts: list[tuple[str, int]],
         launcher_count: int = 0,
+        folders: Optional[list[tuple[GameFolder, int]]] = None,
     ) -> None:
         self._btn_all.set_count(total)
         self._btn_recent.set_count(recent)
@@ -318,6 +376,38 @@ class Sidebar(QWidget):
         self._btn_hidden.set_count(hidden)
         self._btn_hidden.setVisible(hidden > 0)
         self._btn_launchers.set_count(launcher_count)
+
+        self._clear_layout(self._folder_layout)
+        folder_items = list(folders or [])
+        if not folder_items:
+            empty_btn = QPushButton("+ Tạo thư mục")
+            empty_btn.setObjectName("NavItem")
+            empty_btn.setCursor(Qt.PointingHandCursor)
+            empty_btn.setFixedHeight(32)
+            empty_btn.setStyleSheet(
+                "QPushButton#NavItem { color: #64748B; font-size: 12px; padding-left: 12px; }"
+                "QPushButton#NavItem:hover { color: #38BDF8; }"
+            )
+            empty_btn.clicked.connect(self.create_folder_clicked.emit)
+            self._folder_layout.addWidget(empty_btn)
+        else:
+            for folder, cnt in folder_items:
+                if folder.id is None:
+                    continue
+                fid = folder.id
+                btn = _NavButton(folder.name, cnt, folder.color or "#38BDF8")
+                btn.setProperty("nav_kind", "folder")
+                btn.setProperty("nav_value", fid)
+                btn.setToolTip(folder.description or f"Thư mục: {folder.name} ({cnt} trò chơi) — chuột phải để sửa/xóa")
+                btn.clicked.connect(lambda checked=False, f_id=fid, b=btn: self._on_nav_clicked("folder", f_id, b))
+                btn.setContextMenuPolicy(Qt.CustomContextMenu)
+                btn.customContextMenuRequested.connect(
+                    lambda pos, f_id=fid, b=btn: self._show_folder_context_menu(f_id, b, pos)
+                )
+                if self._active_key == ("folder", fid):
+                    btn.setChecked(True)
+                self._folder_layout.addWidget(btn)
+                self._buttons.append(btn)
 
         self._clear_layout(self._plat_layout)
         self._plat_section_lbl.setVisible(bool(platform_counts))
@@ -430,3 +520,9 @@ class Sidebar(QWidget):
         target = mapping.get(collection, self._btn_all)
         for b in self._buttons:
             b.setChecked(b is target)
+
+    def select_folder(self, folder_id: int) -> None:
+        self._active_key = ("folder", folder_id)
+        for b in self._buttons:
+            is_match = (b.property("nav_kind") == "folder" and b.property("nav_value") == folder_id)
+            b.setChecked(is_match)

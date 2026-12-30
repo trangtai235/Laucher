@@ -18,7 +18,7 @@ from PyQt5.QtWidgets import (
 
 from ...config import get_platform_info
 from ...icon_extractor import load_safe_pixmap
-from ...models import Game
+from ...models import Game, GameFolder
 from ...utils import format_elapsed_clock, format_playtime, format_relative_time
 from ..flow_layout import FlowLayout
 from ..theme import get_current_theme
@@ -116,6 +116,8 @@ class DetailPanel(QWidget):
     open_folder_requested = pyqtSignal(int)
     hide_toggled = pyqtSignal(int)
     delete_requested = pyqtSignal(int)
+    folder_add_requested = pyqtSignal(int)      # game_id
+    folder_removed = pyqtSignal(int, int)       # game_id, folder_id
 
     def __init__(self, parent: Optional[QWidget] = None):
         super().__init__(parent)
@@ -220,6 +222,26 @@ class DetailPanel(QWidget):
             rate_row.addWidget(sb)
         inner.addLayout(rate_row)
 
+        # Folders section
+        folders_hdr = QHBoxLayout()
+        fl = QLabel("Thư mục")
+        fl.setStyleSheet("font-size: 12px; color: #94A3B8; font-weight: 600;")
+        folders_hdr.addWidget(fl)
+        folders_hdr.addStretch()
+        add_folder_btn = QPushButton("+ Thư mục")
+        add_folder_btn.setObjectName("GhostButton")
+        add_folder_btn.setStyleSheet("font-size: 11px; color: #38BDF8; padding: 2px 6px;")
+        add_folder_btn.setCursor(Qt.PointingHandCursor)
+        add_folder_btn.clicked.connect(
+            lambda: self._game and self._game.id and self.folder_add_requested.emit(self._game.id)
+        )
+        folders_hdr.addWidget(add_folder_btn)
+        inner.addLayout(folders_hdr)
+
+        self._folders_container = QWidget()
+        self._folders_layout = FlowLayout(self._folders_container, margin=0, h_spacing=6, v_spacing=6)
+        inner.addWidget(self._folders_container)
+
         # Tags section
         tags_hdr = QHBoxLayout()
         tl = QLabel("Thể loại / Thẻ")
@@ -312,7 +334,13 @@ class DetailPanel(QWidget):
         lay.addWidget(l)
         return box, v
 
-    def set_game(self, game: Optional[Game], running: bool = False, elapsed_seconds: int = 0) -> None:
+    def set_game(
+        self,
+        game: Optional[Game],
+        running: bool = False,
+        elapsed_seconds: int = 0,
+        folders: Optional[list[GameFolder]] = None,
+    ) -> None:
         self._game = game
         self._running = running
         self._elapsed = elapsed_seconds
@@ -334,6 +362,7 @@ class DetailPanel(QWidget):
         self._stat_last[1].setText(format_relative_time(game.last_played_at))
         self._stat_count[1].setText(str(game.play_count))
         self._update_stars(game.rating)
+        self._rebuild_folders(folders or [])
         self._rebuild_tags(game.tags)
 
         self._notes_edit.blockSignals(True)
@@ -369,6 +398,34 @@ class DetailPanel(QWidget):
                 f"color: {'#F59E0B' if filled else '#475569'}; }}"
                 "QPushButton:hover { color: #FBBF24; }"
             )
+
+    def _rebuild_folders(self, folders: list[GameFolder]) -> None:
+        self._folders_layout.clear_widgets()
+        if not folders:
+            none_lbl = QLabel("Chưa nằm trong thư mục nào")
+            none_lbl.setStyleSheet("font-size: 11px; color: #475569;")
+            self._folders_layout.addWidget(none_lbl)
+        else:
+            for f in folders:
+                if f.id is None:
+                    continue
+                c = QColor(f.color or "#38BDF8")
+                bg = f"rgba({c.red()}, {c.green()}, {c.blue()}, 0.14)"
+                border = f"rgba({c.red()}, {c.green()}, {c.blue()}, 0.45)"
+                safe_name = f.name.replace("&", "&&")
+                chip = QPushButton(f"● {safe_name} ×")
+                chip.setToolTip(f"Bấm để gỡ khỏi thư mục '{f.name}'")
+                chip.setStyleSheet(
+                    f"QPushButton {{ background-color: {bg}; border: 1px solid {border}; "
+                    f"border-radius: 10px; color: {c.name()}; font-size: 11px; font-weight: 600; padding: 3px 9px; }}"
+                    "QPushButton:hover { border-color: #EF4444; color: #FCA5A5; }"
+                )
+                chip.setCursor(Qt.PointingHandCursor)
+                chip.clicked.connect(
+                    lambda checked=False, fid=f.id: self._game and self._game.id and self.folder_removed.emit(self._game.id, fid)
+                )
+                self._folders_layout.addWidget(chip)
+        self._folders_container.updateGeometry()
 
     def _rebuild_tags(self, tags: list[str]) -> None:
         self._tags_layout.clear_widgets()

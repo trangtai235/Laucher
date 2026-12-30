@@ -4,7 +4,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from .config import DEFAULT_SETTINGS
-from .models import Game, GameLauncherApp, PlaySession, now_iso
+from .models import Game, GameFolder, GameLauncherApp, PlaySession, now_iso
 
 
 class GameDatabase:
@@ -83,10 +83,30 @@ class GameDatabase:
                     added_at TEXT NOT NULL
                 );
 
+                CREATE TABLE IF NOT EXISTS folders (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+                    color TEXT DEFAULT '#38BDF8',
+                    description TEXT DEFAULT '',
+                    sort_order INTEGER DEFAULT 0,
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS game_folders (
+                    game_id INTEGER NOT NULL,
+                    folder_id INTEGER NOT NULL,
+                    added_at TEXT NOT NULL,
+                    PRIMARY KEY (game_id, folder_id),
+                    FOREIGN KEY (game_id) REFERENCES games(id) ON DELETE CASCADE,
+                    FOREIGN KEY (folder_id) REFERENCES folders(id) ON DELETE CASCADE
+                );
+
                 CREATE INDEX IF NOT EXISTS idx_games_platform ON games(platform);
                 CREATE INDEX IF NOT EXISTS idx_games_exe ON games(executable_path);
                 CREATE INDEX IF NOT EXISTS idx_sessions_game ON play_sessions(game_id);
                 CREATE INDEX IF NOT EXISTS idx_launchers_exe ON launchers(executable_path);
+                CREATE INDEX IF NOT EXISTS idx_game_folders_folder ON game_folders(folder_id);
+                CREATE INDEX IF NOT EXISTS idx_game_folders_game ON game_folders(game_id);
                 """
             )
 
@@ -390,11 +410,32 @@ class GameDatabase:
     def export_to_json(self, dest_path: Path) -> int:
         games = self.list_games(include_hidden=True)
         launchers = self.list_launchers(pinned_only=False)
+        folders = self.list_folders()
+        folder_name_by_id = {f.id: f.name for f in folders if f.id is not None}
+        folder_map = self.get_all_game_folder_map()
+        game_folder_names: dict[int, list[str]] = {}
+        for fid, gids in folder_map.items():
+            fname = folder_name_by_id.get(fid)
+            if not fname:
+                continue
+            for gid in gids:
+                game_folder_names.setdefault(gid, []).append(fname)
+
         payload = {
-            "version": 2,
+            "version": 3,
             "exported_at": now_iso(),
             "scan_folders": self.get_scan_folders(),
             "settings": self.get_all_settings(),
+            "folders": [
+                {
+                    "name": f.name,
+                    "color": f.color,
+                    "description": f.description,
+                    "sort_order": f.sort_order,
+                    "created_at": f.created_at,
+                }
+                for f in folders
+            ],
             "games": [
                 {
                     "title": g.title,
@@ -410,6 +451,7 @@ class GameDatabase:
                     "hero_path": g.hero_path,
                     "icon_path": g.icon_path,
                     "tags": g.tags,
+                    "folders": sorted(game_folder_names.get(g.id, []), key=str.lower) if g.id is not None else [],
                     "notes": g.notes,
                     "rating": g.rating,
                     "is_favorite": g.is_favorite,
@@ -445,6 +487,24 @@ class GameDatabase:
 
     def import_from_json(self, src_path: Path) -> tuple[int, int]:
         raw = json.loads(src_path.read_text(encoding="utf-8"))
+        # Restore folders first (skip duplicates case-insensitively)
+        for fitem in raw.get("folders", []) if isinstance(raw, dict) else []:
+            if not isinstance(fitem, dict):
+                continue
+            fname = str(fitem.get("name") or "").strip()
+            if not fname or self.get_folder_by_name(fname):
+                continue
+            self.add_folder(
+                GameFolder(
+                    name=fname,
+                    color=str(fitem.get("color") or "#38BDF8"),
+                    description=str(fitem.get("description") or ""),
+                    sort_order=int(fitem.get("sort_order", 0) or 0),
+                    created_at=str(fitem.get("created_at") or now_iso()),
+                )
+            )
+        folder_id_by_name = {f.name.lower(): f.id for f in self.list_folders() if f.id is not None}
+
         items = raw.get("games", []) if isinstance(raw, dict) else []
         imported = 0
         skipped = 0
@@ -460,33 +520,49 @@ class GameDatabase:
                 launch_args=item.get("launch_args", ""),
             )
             if dup:
+                target_game = dup
                 skipped += 1
-                continue
-            game = Game(
-                title=item.get("title", "Game"),
-                sort_title=item.get("sort_title", ""),
-                platform=item.get("platform", "pc"),
-                external_id=item.get("external_id", ""),
-                launch_type=item.get("launch_type", "exe"),
-                executable_path=item.get("executable_path", ""),
-                launch_args=item.get("launch_args", ""),
-                working_dir=item.get("working_dir", ""),
-                install_dir=item.get("install_dir", ""),
-                cover_path=item.get("cover_path", ""),
-                hero_path=item.get("hero_path", ""),
-                icon_path=item.get("icon_path", ""),
-                tags=item.get("tags", []) if isinstance(item.get("tags"), list) else [],
-                notes=item.get("notes", ""),
-                rating=int(item.get("rating", 0) or 0),
-                is_favorite=bool(item.get("is_favorite", False)),
-                is_hidden=bool(item.get("is_hidden", False)),
-                play_count=int(item.get("play_count", 0) or 0),
-                total_playtime_seconds=int(item.get("total_playtime_seconds", 0) or 0),
-                last_played_at=item.get("last_played_at"),
-                added_at=item.get("added_at", now_iso()),
-            )
-            self.add_game(game)
-            imported += 1
+            else:
+                game = Game(
+                    title=item.get("title", "Game"),
+                    sort_title=item.get("sort_title", ""),
+                    platform=item.get("platform", "pc"),
+                    external_id=item.get("external_id", ""),
+                    launch_type=item.get("launch_type", "exe"),
+                    executable_path=item.get("executable_path", ""),
+                    launch_args=item.get("launch_args", ""),
+                    working_dir=item.get("working_dir", ""),
+                    install_dir=item.get("install_dir", ""),
+                    cover_path=item.get("cover_path", ""),
+                    hero_path=item.get("hero_path", ""),
+                    icon_path=item.get("icon_path", ""),
+                    tags=item.get("tags", []) if isinstance(item.get("tags"), list) else [],
+                    notes=item.get("notes", ""),
+                    rating=int(item.get("rating", 0) or 0),
+                    is_favorite=bool(item.get("is_favorite", False)),
+                    is_hidden=bool(item.get("is_hidden", False)),
+                    play_count=int(item.get("play_count", 0) or 0),
+                    total_playtime_seconds=int(item.get("total_playtime_seconds", 0) or 0),
+                    last_played_at=item.get("last_played_at"),
+                    added_at=item.get("added_at", now_iso()),
+                )
+                target_game = self.add_game(game)
+                imported += 1
+
+            fnames = item.get("folders", [])
+            if target_game.id is not None and isinstance(fnames, list):
+                for raw_fn in fnames:
+                    fn = str(raw_fn or "").strip()
+                    if not fn:
+                        continue
+                    fid = folder_id_by_name.get(fn.lower())
+                    if fid is None:
+                        created = self.add_folder(GameFolder(name=fn))
+                        fid = created.id
+                        if fid is not None:
+                            folder_id_by_name[fn.lower()] = fid
+                    if fid is not None:
+                        self.add_game_to_folder(target_game.id, fid)
         for folder in raw.get("scan_folders", []) if isinstance(raw, dict) else []:
             if isinstance(folder, str):
                 self.add_scan_folder(folder)
@@ -642,3 +718,174 @@ class GameDatabase:
                 """,
                 (now_iso(), launcher_id),
             )
+
+    # ---------- Custom Game Folders CRUD ----------
+    @staticmethod
+    def _row_to_folder(row: sqlite3.Row) -> GameFolder:
+        return GameFolder(
+            id=row["id"],
+            name=row["name"] or "",
+            color=row["color"] or "#38BDF8",
+            description=row["description"] or "",
+            sort_order=int(row["sort_order"] or 0),
+            created_at=row["created_at"] or "",
+        )
+
+    def list_folders(self) -> list[GameFolder]:
+        rows = self._conn.execute(
+            "SELECT * FROM folders ORDER BY sort_order ASC, name COLLATE NOCASE ASC"
+        ).fetchall()
+        return [self._row_to_folder(r) for r in rows]
+
+    def get_folder(self, folder_id: int) -> Optional[GameFolder]:
+        row = self._conn.execute("SELECT * FROM folders WHERE id=?", (folder_id,)).fetchone()
+        return self._row_to_folder(row) if row else None
+
+    def get_folder_by_name(self, name: str) -> Optional[GameFolder]:
+        clean = (name or "").strip()
+        if not clean:
+            return None
+        row = self._conn.execute(
+            "SELECT * FROM folders WHERE lower(name)=lower(?) LIMIT 1", (clean,)
+        ).fetchone()
+        return self._row_to_folder(row) if row else None
+
+    def add_folder(self, folder: GameFolder) -> GameFolder:
+        name = (folder.name or "").strip()
+        if not name:
+            raise ValueError("Tên thư mục không được để trống.")
+        if self.get_folder_by_name(name):
+            raise ValueError("Tên thư mục đã tồn tại.")
+        folder.name = name
+        if not folder.created_at:
+            folder.created_at = now_iso()
+        with self._conn:
+            cur = self._conn.execute(
+                """
+                INSERT INTO folders (name, color, description, sort_order, created_at)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (
+                    folder.name,
+                    folder.color or "#38BDF8",
+                    (folder.description or "").strip(),
+                    int(folder.sort_order or 0),
+                    folder.created_at,
+                ),
+            )
+            folder.id = cur.lastrowid
+        return folder
+
+    def update_folder(self, folder: GameFolder) -> GameFolder:
+        if folder.id is None:
+            raise ValueError("Folder id is required for update")
+        name = (folder.name or "").strip()
+        if not name:
+            raise ValueError("Tên thư mục không được để trống.")
+        dup = self._conn.execute(
+            "SELECT id FROM folders WHERE lower(name)=lower(?) AND id<>? LIMIT 1",
+            (name, folder.id),
+        ).fetchone()
+        if dup:
+            raise ValueError("Tên thư mục đã tồn tại.")
+        folder.name = name
+        with self._conn:
+            self._conn.execute(
+                """
+                UPDATE folders SET name=?, color=?, description=?, sort_order=?
+                WHERE id=?
+                """,
+                (
+                    folder.name,
+                    folder.color or "#38BDF8",
+                    (folder.description or "").strip(),
+                    int(folder.sort_order or 0),
+                    folder.id,
+                ),
+            )
+        return folder
+
+    def delete_folder(self, folder_id: int) -> None:
+        with self._conn:
+            self._conn.execute("DELETE FROM folders WHERE id=?", (folder_id,))
+
+    def add_game_to_folder(self, game_id: int, folder_id: int) -> None:
+        with self._conn:
+            self._conn.execute(
+                "INSERT OR IGNORE INTO game_folders (game_id, folder_id, added_at) VALUES (?, ?, ?)",
+                (game_id, folder_id, now_iso()),
+            )
+
+    def remove_game_from_folder(self, game_id: int, folder_id: int) -> None:
+        with self._conn:
+            self._conn.execute(
+                "DELETE FROM game_folders WHERE game_id=? AND folder_id=?",
+                (game_id, folder_id),
+            )
+
+    def set_folder_games(self, folder_id: int, game_ids: list[int]) -> None:
+        unique_ids = list(dict.fromkeys(int(gid) for gid in game_ids if gid is not None))
+        ts = now_iso()
+        with self._conn:
+            self._conn.execute("DELETE FROM game_folders WHERE folder_id=?", (folder_id,))
+            self._conn.executemany(
+                "INSERT OR IGNORE INTO game_folders (game_id, folder_id, added_at) VALUES (?, ?, ?)",
+                [(gid, folder_id, ts) for gid in unique_ids],
+            )
+
+    def set_game_folders(self, game_id: int, folder_ids: list[int]) -> None:
+        unique_ids = list(dict.fromkeys(int(fid) for fid in folder_ids if fid is not None))
+        ts = now_iso()
+        with self._conn:
+            self._conn.execute("DELETE FROM game_folders WHERE game_id=?", (game_id,))
+            self._conn.executemany(
+                "INSERT OR IGNORE INTO game_folders (game_id, folder_id, added_at) VALUES (?, ?, ?)",
+                [(game_id, fid, ts) for fid in unique_ids],
+            )
+
+    def get_folder_game_ids(self, folder_id: int) -> set[int]:
+        rows = self._conn.execute(
+            "SELECT game_id FROM game_folders WHERE folder_id=?", (folder_id,)
+        ).fetchall()
+        return {int(r["game_id"]) for r in rows}
+
+    def get_game_folder_ids(self, game_id: int) -> list[int]:
+        rows = self._conn.execute(
+            """
+            SELECT gf.folder_id FROM game_folders gf
+            JOIN folders f ON f.id = gf.folder_id
+            WHERE gf.game_id=?
+            ORDER BY f.sort_order ASC, f.name COLLATE NOCASE ASC
+            """,
+            (game_id,),
+        ).fetchall()
+        return [int(r["folder_id"]) for r in rows]
+
+    def get_all_game_folder_map(self) -> dict[int, set[int]]:
+        mapping: dict[int, set[int]] = {}
+        rows = self._conn.execute("SELECT folder_id, game_id FROM game_folders").fetchall()
+        for r in rows:
+            mapping.setdefault(int(r["folder_id"]), set()).add(int(r["game_id"]))
+        return mapping
+
+    def get_folder_counts(self, include_hidden: bool = False) -> dict[int, int]:
+        if include_hidden:
+            rows = self._conn.execute(
+                """
+                SELECT f.id, COUNT(gf.game_id) AS cnt
+                FROM folders f
+                LEFT JOIN game_folders gf ON gf.folder_id = f.id
+                GROUP BY f.id
+                """
+            ).fetchall()
+        else:
+            rows = self._conn.execute(
+                """
+                SELECT f.id, COUNT(g.id) AS cnt
+                FROM folders f
+                LEFT JOIN game_folders gf ON gf.folder_id = f.id
+                LEFT JOIN games g ON g.id = gf.game_id AND g.is_hidden = 0
+                GROUP BY f.id
+                """
+            ).fetchall()
+        return {int(r["id"]): int(r["cnt"]) for r in rows}
