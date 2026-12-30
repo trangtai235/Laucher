@@ -1,0 +1,26 @@
+# Runtime user data (SQLite library, cached covers/heroes/icons, logs)
+data/
+
+# Python cache & build artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.pytest_cache/
+.mypy_cache/
+*.egg-info/
+dist/
+build/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Local IDE, OS & backup files
+.vscode/
+.idea/
+*.log
+.DS_Store
+Thumbs.db
+nexus_backup.json

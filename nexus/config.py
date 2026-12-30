@@ -1,0 +1,145 @@
+import os
+from pathlib import Path
+
+APP_ROOT = Path(__file__).resolve().parent.parent
+
+
+def get_data_dir() -> Path:
+    env_dir = os.environ.get("NEXUS_DATA_DIR")
+    if env_dir:
+        return Path(env_dir)
+    return APP_ROOT / "data"
+
+
+DATA_DIR = get_data_dir()
+DB_PATH = DATA_DIR / "library.db"
+COVERS_DIR = DATA_DIR / "covers"
+HEROES_DIR = DATA_DIR / "heroes"
+ICONS_DIR = DATA_DIR / "icons"
+ASSETS_DIR = DATA_DIR / "assets"
+LOGS_DIR = DATA_DIR / "logs"
+
+PLATFORMS = {
+    "steam": {
+        "label": "Steam",
+        "short_label": "STEAM",
+        "color": "#38BDF8",
+        "bg_tint": "#0C2A3E",
+    },
+    "epic": {
+        "label": "Epic Games",
+        "short_label": "EPIC",
+        "color": "#E2E8F0",
+        "bg_tint": "#262B36",
+    },
+    "riot": {
+        "label": "Riot Games",
+        "short_label": "RIOT",
+        "color": "#F43F5E",
+        "bg_tint": "#3B1220",
+    },
+    "hoyoplay": {
+        "label": "HoYoPlay",
+        "short_label": "HOYO",
+        "color": "#A78BFA",
+        "bg_tint": "#261B45",
+    },
+    "xbox": {
+        "label": "Xbox / MS Store",
+        "short_label": "XBOX",
+        "color": "#22C55E",
+        "bg_tint": "#0E2F1E",
+    },
+    "gog": {
+        "label": "GOG Galaxy",
+        "short_label": "GOG",
+        "color": "#C084FC",
+        "bg_tint": "#2C1840",
+    },
+    "ubisoft": {
+        "label": "Ubisoft Connect",
+        "short_label": "UBI",
+        "color": "#60A5FA",
+        "bg_tint": "#142644",
+    },
+    "ea": {
+        "label": "EA App",
+        "short_label": "EA",
+        "color": "#FB923C",
+        "bg_tint": "#3C200E",
+    },
+    "battlenet": {
+        "label": "Battle.net",
+        "short_label": "B.NET",
+        "color": "#0EA5E9",
+        "bg_tint": "#0B293D",
+    },
+    "pc": {
+        "label": "PC / Thủ công",
+        "short_label": "PC",
+        "color": "#94A3B8",
+        "bg_tint": "#1E293B",
+    },
+}
+
+DEFAULT_TAGS = [
+    "Hành động",
+    "FPS",
+    "MOBA",
+    "RPG",
+    "Thế giới mở",
+    "Chiến thuật",
+    "Indie",
+    "Co-op",
+    "Offline",
+    "Thể thao",
+    "Kinh dị",
+    "Mô phỏng",
+]
+
+LAUNCHER_CATEGORIES = {
+    "store": "Cửa hàng Game",
+    "client": "Client Game",
+    "emulator": "Giả lập",
+    "utility": "Tiện ích Gaming",
+}
+
+LAUNCHER_ACCENT_PRESETS = [
+    "#38BDF8",
+    "#8B5CF6",
+    "#10B981",
+    "#F43F5E",
+    "#F59E0B",
+    "#FB923C",
+    "#22C55E",
+    "#E2E8F0",
+]
+
+DEFAULT_SETTINGS = {
+    "minimize_to_tray_on_launch": True,
+    "close_to_tray": True,
+    "start_with_windows": False,
+    "auto_scan_on_startup": False,
+    "card_size": "medium",
+    "view_mode": "grid",
+    "sort_by": "recent",
+    "show_detail_panel": True,
+    "show_hidden": False,
+    "theme_name": "cyber_nebula",
+    "show_launcher_dock": True,
+}
+
+CARD_SIZES = {
+    "small": (154, 232),
+    "medium": (184, 276),
+    "large": (218, 324),
+}
+
+
+def ensure_directories() -> None:
+    for d in (DATA_DIR, COVERS_DIR, HEROES_DIR, ICONS_DIR, ASSETS_DIR, LOGS_DIR):
+        d.mkdir(parents=True, exist_ok=True)
+
+
+def get_platform_info(platform_key: str) -> dict:
+    return PLATFORMS.get(platform_key, PLATFORMS["pc"])

@@ -1,0 +1,438 @@
+from pathlib import Path
+from typing import Optional
+
+from PyQt5.QtCore import QRectF, Qt, QTimer, pyqtSignal
+from PyQt5.QtGui import QColor, QFont, QLinearGradient, QPainter, QPainterPath, QPixmap
+from PyQt5.QtWidgets import (
+    QFrame,
+    QGridLayout,
+    QHBoxLayout,
+    QInputDialog,
+    QLabel,
+    QPlainTextEdit,
+    QPushButton,
+    QScrollArea,
+    QVBoxLayout,
+    QWidget,
+)
+
+from ...config import get_platform_info
+from ...icon_extractor import load_safe_pixmap
+from ...models import Game
+from ...utils import format_elapsed_clock, format_playtime, format_relative_time
+from ..flow_layout import FlowLayout
+from ..theme import get_current_theme
+from .game_card import _initials, deterministic_palette
+
+
+class _HeroHeader(QWidget):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setFixedHeight(176)
+        self._hero_pm: Optional[QPixmap] = None
+        self._cover_pm: Optional[QPixmap] = None
+        self._title: str = ""
+
+    def set_game(self, game: Game) -> None:
+        self._title = game.title
+        self._hero_pm = load_safe_pixmap(game.hero_path)
+        self._cover_pm = load_safe_pixmap(game.cover_path) or load_safe_pixmap(game.icon_path)
+        self.update()
+
+    def paintEvent(self, event):
+        theme = get_current_theme()
+        sb_c = QColor(theme["sidebar"])
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        painter.setRenderHint(QPainter.SmoothPixmapTransform, True)
+        w, h = self.width(), self.height()
+
+        bg_pm = self._hero_pm or self._cover_pm
+        if bg_pm is not None:
+            scaled = bg_pm.scaled(w, h, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
+            x = (w - scaled.width()) // 2
+            y = (h - scaled.height()) // 2
+            painter.drawPixmap(x, y, scaled)
+            overlay = QColor(theme["bg"])
+            overlay.setAlpha(130)
+            painter.fillRect(self.rect(), overlay)
+        else:
+            c1, c2, _ = deterministic_palette(self._title)
+            grad = QLinearGradient(0, 0, w, h)
+            grad.setColorAt(0, QColor(c1))
+            grad.setColorAt(1, QColor(c2))
+            painter.fillRect(self.rect(), grad)
+
+        fade = QLinearGradient(0, 0, 0, h)
+        fade.setColorAt(0.0, QColor(sb_c.red(), sb_c.green(), sb_c.blue(), 45))
+        fade.setColorAt(0.68, QColor(sb_c.red(), sb_c.green(), sb_c.blue(), 195))
+        fade.setColorAt(1.0, QColor(sb_c.red(), sb_c.green(), sb_c.blue(), 255))
+        painter.fillRect(self.rect(), fade)
+
+        # Mini poster thumbnail in bottom-left of hero
+        poster_rect = QRectF(16, h - 104, 72, 96)
+        clip = QPainterPath()
+        clip.addRoundedRect(poster_rect, 10, 10)
+        painter.save()
+        painter.setClipPath(clip)
+        if self._cover_pm is not None:
+            pm = self._cover_pm
+            if pm.width() / max(1, pm.height()) > 1.2:
+                painter.fillRect(poster_rect, QColor(theme["card"]))
+                scaled_p = pm.scaled(72, 96, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+                px = int(poster_rect.x() + (72 - scaled_p.width()) / 2)
+                py = int(poster_rect.y() + (96 - scaled_p.height()) / 2)
+                painter.drawPixmap(px, py, scaled_p)
+            else:
+                scaled_p = pm.scaled(72, 96, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
+                px = int(poster_rect.x() + (72 - scaled_p.width()) / 2)
+                py = int(poster_rect.y() + (96 - scaled_p.height()) / 2)
+                painter.drawPixmap(px, py, scaled_p)
+        else:
+            c1, c2, _ = deterministic_palette(self._title)
+            grad2 = QLinearGradient(poster_rect.topLeft(), poster_rect.bottomRight())
+            grad2.setColorAt(0, QColor(c1))
+            grad2.setColorAt(1, QColor(c2))
+            painter.fillRect(poster_rect, grad2)
+            painter.setFont(QFont("Segoe UI", 16, QFont.Bold))
+            painter.setPen(QColor("#F8FAFC"))
+            painter.drawText(poster_rect, Qt.AlignCenter, _initials(self._title))
+        painter.restore()
+        painter.setPen(QColor(theme["border_strong"]))
+        painter.setBrush(Qt.NoBrush)
+        painter.drawRoundedRect(poster_rect, 10, 10)
+
+
+class DetailPanel(QWidget):
+    closed = pyqtSignal()
+    launch_requested = pyqtSignal(int)
+    stop_tracking_requested = pyqtSignal(int)
+    favorite_toggled = pyqtSignal(int)
+    rating_changed = pyqtSignal(int, int)
+    notes_changed = pyqtSignal(int, str)
+    tags_changed = pyqtSignal(int, list)
+    edit_requested = pyqtSignal(int)
+    artwork_requested = pyqtSignal(int)
+    open_folder_requested = pyqtSignal(int)
+    hide_toggled = pyqtSignal(int)
+    delete_requested = pyqtSignal(int)
+
+    def __init__(self, parent: Optional[QWidget] = None):
+        super().__init__(parent)
+        self.setObjectName("DetailPanel")
+        self.setFixedWidth(332)
+        self._game: Optional[Game] = None
+        self._running = False
+        self._elapsed = 0
+
+        self._notes_timer = QTimer(self)
+        self._notes_timer.setSingleShot(True)
+        self._notes_timer.setInterval(450)
+        self._notes_timer.timeout.connect(self._emit_notes)
+
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+
+        # Scrollable content
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        scroll.setFrameShape(QFrame.NoFrame)
+
+        body = QWidget()
+        body.setMaximumWidth(330)
+        body_layout = QVBoxLayout(body)
+        body_layout.setContentsMargins(0, 0, 0, 16)
+        body_layout.setSpacing(0)
+
+        # Hero container with floating close button
+        self._hero = _HeroHeader()
+        hero_wrap_layout = QHBoxLayout(self._hero)
+        hero_wrap_layout.setContentsMargins(12, 10, 14, 10)
+        hero_wrap_layout.setAlignment(Qt.AlignTop | Qt.AlignRight)
+        btn_close = QPushButton("×")
+        btn_close.setFixedSize(28, 28)
+        btn_close.setCursor(Qt.PointingHandCursor)
+        btn_close.setStyleSheet(
+            "QPushButton { background-color: rgba(11,15,23,210); border: 1px solid #334463; "
+            "border-radius: 14px; color: #E2E8F0; font-size: 16px; font-weight: 700; padding: 0px; }"
+            "QPushButton:hover { background-color: #EF4444; border-color: #EF4444; color: #FFF; }"
+        )
+        btn_close.clicked.connect(self.closed.emit)
+        hero_wrap_layout.addWidget(btn_close)
+        body_layout.addWidget(self._hero)
+
+        inner = QVBoxLayout()
+        inner.setContentsMargins(14, 10, 14, 8)
+        inner.setSpacing(12)
+
+        # Title & platform badge
+        self._title_lbl = QLabel("")
+        self._title_lbl.setWordWrap(True)
+        self._title_lbl.setStyleSheet("font-size: 19px; font-weight: 800; color: #F8FAFC;")
+        inner.addWidget(self._title_lbl)
+
+        self._plat_lbl = QLabel("")
+        self._plat_lbl.setFixedHeight(22)
+        plat_row = QHBoxLayout()
+        plat_row.addWidget(self._plat_lbl)
+        plat_row.addStretch()
+        inner.addLayout(plat_row)
+
+        # Primary Play / Stop Tracking button
+        self._play_btn = QPushButton("▶  CHƠI NGAY")
+        self._play_btn.setObjectName("PlayButton")
+        self._play_btn.setFixedHeight(44)
+        self._play_btn.setMinimumWidth(0)
+        self._play_btn.setCursor(Qt.PointingHandCursor)
+        self._play_btn.clicked.connect(self._on_play_click)
+        inner.addWidget(self._play_btn)
+
+        # 3-column stats strip
+        stats_row = QHBoxLayout()
+        stats_row.setSpacing(8)
+        self._stat_time = self._make_stat_box("Thời gian chơi", "Chưa chơi")
+        self._stat_last = self._make_stat_box("Lần cuối", "—")
+        self._stat_count = self._make_stat_box("Số lần mở", "0")
+        stats_row.addWidget(self._stat_time[0])
+        stats_row.addWidget(self._stat_last[0])
+        stats_row.addWidget(self._stat_count[0])
+        inner.addLayout(stats_row)
+
+        # Interactive 5-star rating
+        rate_row = QHBoxLayout()
+        rate_lbl = QLabel("Đánh giá của bạn")
+        rate_lbl.setStyleSheet("font-size: 12px; color: #94A3B8; font-weight: 600;")
+        rate_row.addWidget(rate_lbl)
+        rate_row.addStretch()
+        self._star_btns: list[QPushButton] = []
+        for i in range(1, 6):
+            sb = QPushButton("☆")
+            sb.setFixedSize(26, 26)
+            sb.setCursor(Qt.PointingHandCursor)
+            sb.setStyleSheet(
+                "QPushButton { background: transparent; border: none; font-size: 17px; padding: 0; color: #64748B; }"
+                "QPushButton:hover { color: #FBBF24; }"
+            )
+            sb.clicked.connect(lambda checked=False, val=i: self._on_star_click(val))
+            self._star_btns.append(sb)
+            rate_row.addWidget(sb)
+        inner.addLayout(rate_row)
+
+        # Tags section
+        tags_hdr = QHBoxLayout()
+        tl = QLabel("Thể loại / Thẻ")
+        tl.setStyleSheet("font-size: 12px; color: #94A3B8; font-weight: 600;")
+        tags_hdr.addWidget(tl)
+        tags_hdr.addStretch()
+        add_tag_btn = QPushButton("+ Thêm thẻ")
+        add_tag_btn.setObjectName("GhostButton")
+        add_tag_btn.setStyleSheet("font-size: 11px; color: #38BDF8; padding: 2px 6px;")
+        add_tag_btn.setCursor(Qt.PointingHandCursor)
+        add_tag_btn.clicked.connect(self._on_add_tag)
+        tags_hdr.addWidget(add_tag_btn)
+        inner.addLayout(tags_hdr)
+
+        self._tags_container = QWidget()
+        self._tags_layout = FlowLayout(self._tags_container, margin=0, h_spacing=6, v_spacing=6)
+        inner.addWidget(self._tags_container)
+
+        # Personal notes
+        notes_lbl = QLabel("Ghi chú cá nhân")
+        notes_lbl.setStyleSheet("font-size: 12px; color: #94A3B8; font-weight: 600;")
+        inner.addWidget(notes_lbl)
+
+        self._notes_edit = QPlainTextEdit()
+        self._notes_edit.setPlaceholderText("Ví dụ: Save game, phím tắt, tiến độ cốt truyện, mod đã cài...")
+        self._notes_edit.setFixedHeight(78)
+        self._notes_edit.textChanged.connect(self._on_notes_text_changed)
+        inner.addWidget(self._notes_edit)
+
+        # Action toolbar grid
+        act_lbl = QLabel("Thao tác nhanh")
+        act_lbl.setStyleSheet("font-size: 12px; color: #94A3B8; font-weight: 600;")
+        inner.addWidget(act_lbl)
+
+        grid = QGridLayout()
+        grid.setSpacing(7)
+        self._btn_fav = QPushButton("☆ Yêu thích")
+        self._btn_folder = QPushButton("Mở thư mục")
+        self._btn_art = QPushButton("Ảnh bìa")
+        self._btn_edit = QPushButton("Chỉnh sửa")
+        self._btn_hide = QPushButton("Ẩn game")
+        self._btn_delete = QPushButton("Xóa game")
+        self._btn_delete.setObjectName("DangerButton")
+
+        for b in (self._btn_fav, self._btn_folder, self._btn_art, self._btn_edit, self._btn_hide, self._btn_delete):
+            b.setCursor(Qt.PointingHandCursor)
+            b.setFixedHeight(34)
+            b.setStyleSheet("padding: 4px 8px; font-size: 12px;" if b is not self._btn_delete else "padding: 4px 8px; font-size: 12px;")
+
+        self._btn_fav.clicked.connect(lambda: self._game and self._game.id and self.favorite_toggled.emit(self._game.id))
+        self._btn_folder.clicked.connect(lambda: self._game and self._game.id and self.open_folder_requested.emit(self._game.id))
+        self._btn_art.clicked.connect(lambda: self._game and self._game.id and self.artwork_requested.emit(self._game.id))
+        self._btn_edit.clicked.connect(lambda: self._game and self._game.id and self.edit_requested.emit(self._game.id))
+        self._btn_hide.clicked.connect(lambda: self._game and self._game.id and self.hide_toggled.emit(self._game.id))
+        self._btn_delete.clicked.connect(lambda: self._game and self._game.id and self.delete_requested.emit(self._game.id))
+
+        grid.addWidget(self._btn_fav, 0, 0)
+        grid.addWidget(self._btn_folder, 0, 1)
+        grid.addWidget(self._btn_art, 1, 0)
+        grid.addWidget(self._btn_edit, 1, 1)
+        grid.addWidget(self._btn_hide, 2, 0)
+        grid.addWidget(self._btn_delete, 2, 1)
+        inner.addLayout(grid)
+
+        # Executable path footer
+        self._path_lbl = QLabel("")
+        self._path_lbl.setWordWrap(True)
+        self._path_lbl.setMaximumWidth(298)
+        self._path_lbl.setStyleSheet("font-size: 11px; color: #475569; padding-top: 4px;")
+        inner.addWidget(self._path_lbl)
+
+        body_layout.addLayout(inner)
+        body_layout.addStretch()
+        scroll.setWidget(body)
+        outer.addWidget(scroll)
+
+    def _make_stat_box(self, label: str, value: str):
+        box = QFrame()
+        box.setObjectName("StatBox")
+        lay = QVBoxLayout(box)
+        lay.setContentsMargins(8, 8, 8, 8)
+        lay.setSpacing(2)
+        v = QLabel(value)
+        v.setAlignment(Qt.AlignCenter)
+        v.setStyleSheet("font-size: 12px; font-weight: 700; color: #F1F5F9;")
+        l = QLabel(label)
+        l.setAlignment(Qt.AlignCenter)
+        l.setStyleSheet("font-size: 10px; color: #64748B;")
+        lay.addWidget(v)
+        lay.addWidget(l)
+        return box, v
+
+    def set_game(self, game: Optional[Game], running: bool = False, elapsed_seconds: int = 0) -> None:
+        self._game = game
+        self._running = running
+        self._elapsed = elapsed_seconds
+        if game is None:
+            self.hide()
+            return
+
+        self._hero.set_game(game)
+        self._title_lbl.setText(game.title)
+        pinfo = get_platform_info(game.platform)
+        self._plat_lbl.setText(pinfo["label"])
+        self._plat_lbl.setStyleSheet(
+            f"font-size: 11px; font-weight: 700; color: {pinfo['color']}; "
+            f"background-color: {pinfo['bg_tint']}; border-radius: 6px; padding: 2px 9px;"
+        )
+
+        self._update_play_btn()
+        self._stat_time[1].setText(format_playtime(game.total_playtime_seconds))
+        self._stat_last[1].setText(format_relative_time(game.last_played_at))
+        self._stat_count[1].setText(str(game.play_count))
+        self._update_stars(game.rating)
+        self._rebuild_tags(game.tags)
+
+        self._notes_edit.blockSignals(True)
+        self._notes_edit.setPlainText(game.notes or "")
+        self._notes_edit.blockSignals(False)
+
+        self._btn_fav.setText("★ Bỏ thích" if game.is_favorite else "☆ Yêu thích")
+        self._btn_hide.setText("Hiện game" if game.is_hidden else "Ẩn game")
+        self._path_lbl.setText(f"Nguồn: {game.executable_path}")
+        self.show()
+
+    def set_running_state(self, running: bool, elapsed_seconds: int = 0) -> None:
+        self._running = running
+        self._elapsed = elapsed_seconds
+        self._update_play_btn()
+
+    def _update_play_btn(self) -> None:
+        if self._running:
+            self._play_btn.setText(f"■  Đang chạy ({format_elapsed_clock(self._elapsed)}) — Dừng theo dõi")
+            self._play_btn.setObjectName("StopTrackButton")
+        else:
+            self._play_btn.setText("▶  CHƠI NGAY")
+            self._play_btn.setObjectName("PlayButton")
+        self._play_btn.style().unpolish(self._play_btn)
+        self._play_btn.style().polish(self._play_btn)
+
+    def _update_stars(self, rating: int) -> None:
+        for i, btn in enumerate(self._star_btns, start=1):
+            filled = i <= rating
+            btn.setText("★" if filled else "☆")
+            btn.setStyleSheet(
+                f"QPushButton {{ background: transparent; border: none; font-size: 17px; padding: 0; "
+                f"color: {'#F59E0B' if filled else '#475569'}; }}"
+                "QPushButton:hover { color: #FBBF24; }"
+            )
+
+    def _rebuild_tags(self, tags: list[str]) -> None:
+        self._tags_layout.clear_widgets()
+        if not tags:
+            none_lbl = QLabel("Chưa gắn thẻ")
+            none_lbl.setStyleSheet("font-size: 11px; color: #475569;")
+            self._tags_layout.addWidget(none_lbl)
+        else:
+            for t in tags[:6]:
+                chip = QPushButton(f"{t} ×")
+                chip.setStyleSheet(
+                    "QPushButton { background-color: #162338; border: 1px solid #25324B; "
+                    "border-radius: 10px; color: #CBD5E1; font-size: 11px; padding: 3px 9px; }"
+                    "QPushButton:hover { border-color: #EF4444; color: #FCA5A5; }"
+                )
+                chip.setCursor(Qt.PointingHandCursor)
+                chip.clicked.connect(lambda checked=False, tag=t: self._remove_tag(tag))
+                self._tags_layout.addWidget(chip)
+        self._tags_container.updateGeometry()
+
+    def _on_play_click(self) -> None:
+        if not self._game or self._game.id is None:
+            return
+        if self._running:
+            self.stop_tracking_requested.emit(self._game.id)
+        else:
+            self.launch_requested.emit(self._game.id)
+
+    def _on_star_click(self, val: int) -> None:
+        if not self._game or self._game.id is None:
+            return
+        new_val = 0 if self._game.rating == val else val
+        self._game.rating = new_val
+        self._update_stars(new_val)
+        self.rating_changed.emit(self._game.id, new_val)
+
+    def _on_add_tag(self) -> None:
+        if not self._game or self._game.id is None:
+            return
+        text, ok = QInputDialog.getText(self, "Thêm thẻ thể loại", "Nhập tên thẻ (vd: FPS, Co-op, Offline):")
+        if ok and text.strip():
+            new_tags = list(self._game.tags)
+            for part in text.split(","):
+                t = part.strip()
+                if t and t.lower() not in {x.lower() for x in new_tags}:
+                    new_tags.append(t)
+            self._game.tags = new_tags
+            self._rebuild_tags(new_tags)
+            self.tags_changed.emit(self._game.id, new_tags)
+
+    def _remove_tag(self, tag: str) -> None:
+        if not self._game or self._game.id is None:
+            return
+        new_tags = [t for t in self._game.tags if t != tag]
+        self._game.tags = new_tags
+        self._rebuild_tags(new_tags)
+        self.tags_changed.emit(self._game.id, new_tags)
+
+    def _on_notes_text_changed(self) -> None:
+        if self._game is not None:
+            self._notes_timer.start()
+
+    def _emit_notes(self) -> None:
+        if self._game and self._game.id is not None:
+            text = self._notes_edit.toPlainText()
+            self._game.notes = text
+            self.notes_changed.emit(self._game.id, text)

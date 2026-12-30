@@ -1,0 +1,359 @@
+from pathlib import Path
+from typing import Optional
+
+from PyQt5.QtCore import Qt, pyqtSignal
+from PyQt5.QtGui import QPixmap
+from PyQt5.QtWidgets import (
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QProgressBar,
+    QPushButton,
+    QScrollArea,
+    QVBoxLayout,
+    QWidget,
+)
+
+from ...config import ASSETS_DIR, get_platform_info
+from ...models import SystemStats
+from ..theme import get_current_theme
+
+
+class _NavButton(QPushButton):
+    def __init__(self, label: str, count: int = 0, dot_color: Optional[str] = None, parent=None):
+        super().__init__(parent)
+        self.setObjectName("NavItem")
+        self.setCheckable(True)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setFixedHeight(36)
+
+        row = QHBoxLayout(self)
+        row.setContentsMargins(12, 0, 10, 0)
+        row.setSpacing(9)
+
+        if dot_color:
+            dot = QLabel()
+            dot.setFixedSize(8, 8)
+            dot.setStyleSheet(f"background-color: {dot_color}; border-radius: 4px;")
+            dot.setAttribute(Qt.WA_TransparentForMouseEvents)
+            row.addWidget(dot)
+
+        self._title_lbl = QLabel(label)
+        self._title_lbl.setAttribute(Qt.WA_TransparentForMouseEvents)
+        row.addWidget(self._title_lbl, 1)
+
+        self._count_lbl = QLabel(str(count))
+        self._count_lbl.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self._count_lbl.setAlignment(Qt.AlignCenter)
+        self._count_lbl.setMinimumWidth(24)
+        self._count_lbl.setFixedHeight(20)
+        row.addWidget(self._count_lbl, 0, Qt.AlignVCenter)
+        self.toggled.connect(self._sync_text_color)
+        self._sync_text_color(False)
+
+    def _sync_text_color(self, checked: bool) -> None:
+        theme = get_current_theme()
+        if checked:
+            self._title_lbl.setStyleSheet(f"background: transparent; color: {theme['accent']}; font-weight: 700;")
+            self._count_lbl.setStyleSheet(
+                f"background-color: {theme['card_hover']}; color: {theme['accent']}; border-radius: 10px; "
+                "font-size: 11px; font-weight: 700; padding: 0px 6px;"
+            )
+        else:
+            self._title_lbl.setStyleSheet(f"background: transparent; color: {theme['text_secondary']}; font-weight: 500;")
+            self._count_lbl.setStyleSheet(
+                f"background-color: {theme['card']}; color: {theme['text_muted']}; border-radius: 10px; "
+                "font-size: 11px; font-weight: 600; padding: 0px 6px;"
+            )
+
+    def refresh_theme(self) -> None:
+        self._sync_text_color(self.isChecked())
+
+    def set_count(self, count: int) -> None:
+        self._count_lbl.setText(str(count))
+
+
+class Sidebar(QWidget):
+    filter_changed = pyqtSignal(str, object)  # kind ('collection'|'platform'|'tag'), value
+    settings_clicked = pyqtSignal()
+
+    def __init__(self, parent: Optional[QWidget] = None):
+        super().__init__(parent)
+        self.setObjectName("Sidebar")
+        self.setFixedWidth(222)
+        self._buttons: list[_NavButton] = []
+        self._active_key: tuple[str, str] = ("collection", "all")
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(12, 16, 12, 14)
+        root.setSpacing(10)
+
+        # Brand Header
+        brand_row = QHBoxLayout()
+        brand_row.setContentsMargins(4, 0, 4, 8)
+        brand_row.setSpacing(10)
+
+        logo_lbl = QLabel()
+        logo_lbl.setFixedSize(36, 36)
+        icon_png = ASSETS_DIR / "app_icon.png"
+        if icon_png.is_file():
+            pm = QPixmap(str(icon_png)).scaled(36, 36, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+            logo_lbl.setPixmap(pm)
+        else:
+            logo_lbl.setText("N")
+            logo_lbl.setAlignment(Qt.AlignCenter)
+            logo_lbl.setStyleSheet(
+                "background-color: #38BDF8; color: #0B0F17; font-size: 18px; font-weight: 800; border-radius: 10px;"
+            )
+        brand_row.addWidget(logo_lbl)
+
+        brand_text = QVBoxLayout()
+        brand_text.setSpacing(0)
+        name_lbl = QLabel("NEXUS")
+        name_lbl.setStyleSheet("font-size: 17px; font-weight: 800; color: #F8FAFC; letter-spacing: 1px;")
+        sub_lbl = QLabel("Game Launcher")
+        sub_lbl.setStyleSheet("font-size: 11px; color: #64748B; font-weight: 500;")
+        brand_text.addWidget(name_lbl)
+        brand_text.addWidget(sub_lbl)
+        brand_row.addLayout(brand_text)
+        brand_row.addStretch()
+        root.addLayout(brand_row)
+
+        # Scrollable nav area
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        scroll.setFrameShape(QFrame.NoFrame)
+
+        self._nav_container = QWidget()
+        self._nav_layout = QVBoxLayout(self._nav_container)
+        self._nav_layout.setContentsMargins(0, 0, 2, 0)
+        self._nav_layout.setSpacing(3)
+
+        # Collections section
+        lbl_col = QLabel("BỘ SƯU TẬP")
+        lbl_col.setObjectName("SectionLabel")
+        self._nav_layout.addWidget(lbl_col)
+
+        self._btn_all = self._make_btn("Tất cả game", "collection", "all", "#38BDF8")
+        self._btn_recent = self._make_btn("Chơi gần đây", "collection", "recent", "#818CF8")
+        self._btn_fav = self._make_btn("Yêu thích", "collection", "favorites", "#F59E0B")
+        self._btn_running = self._make_btn("Đang chạy", "collection", "running", "#10B981")
+        self._btn_hidden = self._make_btn("Game đã ẩn", "collection", "hidden", "#64748B")
+        self._btn_launchers = self._make_btn("Trình khởi chạy", "collection", "launchers", "#A78BFA")
+        self._btn_running.hide()
+        self._btn_hidden.hide()
+        self._btn_all.setChecked(True)
+
+        # Dynamic Platforms container
+        self._plat_section_lbl = QLabel("NỀN TẢNG")
+        self._plat_section_lbl.setObjectName("SectionLabel")
+        self._plat_section_lbl.setContentsMargins(0, 12, 0, 0)
+        self._nav_layout.addWidget(self._plat_section_lbl)
+        self._plat_layout = QVBoxLayout()
+        self._plat_layout.setSpacing(3)
+        self._nav_layout.addLayout(self._plat_layout)
+
+        # Dynamic Tags container
+        self._tag_section_lbl = QLabel("THỂ LOẠI")
+        self._tag_section_lbl.setObjectName("SectionLabel")
+        self._tag_section_lbl.setContentsMargins(0, 12, 0, 0)
+        self._nav_layout.addWidget(self._tag_section_lbl)
+        self._tag_layout = QVBoxLayout()
+        self._tag_layout.setSpacing(3)
+        self._nav_layout.addLayout(self._tag_layout)
+
+        self._nav_layout.addStretch()
+        scroll.setWidget(self._nav_container)
+        root.addWidget(scroll, 1)
+
+        # Settings button
+        settings_btn = QPushButton("Cài đặt")
+        settings_btn.setObjectName("NavItem")
+        settings_btn.setCursor(Qt.PointingHandCursor)
+        settings_btn.setFixedHeight(36)
+        settings_btn.clicked.connect(self.settings_clicked.emit)
+        root.addWidget(settings_btn)
+
+        # Laptop Hardware Monitor card
+        mon_card = QFrame()
+        mon_card.setObjectName("MonitorCard")
+        mon_layout = QVBoxLayout(mon_card)
+        mon_layout.setContentsMargins(12, 10, 12, 10)
+        mon_layout.setSpacing(6)
+
+        mon_title = QLabel("HỆ THỐNG LAPTOP")
+        mon_title.setStyleSheet("font-size: 10px; font-weight: 700; color: #64748B; letter-spacing: 0.6px;")
+        mon_layout.addWidget(mon_title)
+
+        # CPU row
+        cpu_row = QHBoxLayout()
+        cpu_row.addWidget(self._tiny_lbl("CPU"))
+        self._cpu_val = self._tiny_val("0%")
+        cpu_row.addStretch()
+        cpu_row.addWidget(self._cpu_val)
+        mon_layout.addLayout(cpu_row)
+        self._cpu_bar = self._mini_bar("#38BDF8")
+        mon_layout.addWidget(self._cpu_bar)
+
+        # RAM row
+        ram_row = QHBoxLayout()
+        ram_row.addWidget(self._tiny_lbl("RAM"))
+        self._ram_val = self._tiny_val("0%")
+        ram_row.addStretch()
+        ram_row.addWidget(self._ram_val)
+        mon_layout.addLayout(ram_row)
+        self._ram_bar = self._mini_bar("#818CF8")
+        mon_layout.addWidget(self._ram_bar)
+
+        # Battery row
+        self._batt_row_widget = QWidget()
+        batt_row = QHBoxLayout(self._batt_row_widget)
+        batt_row.setContentsMargins(0, 2, 0, 0)
+        batt_row.addWidget(self._tiny_lbl("Pin"))
+        batt_row.addStretch()
+        self._batt_val = self._tiny_val("—")
+        batt_row.addWidget(self._batt_val)
+        mon_layout.addWidget(self._batt_row_widget)
+
+        root.addWidget(mon_card)
+
+    def _tiny_lbl(self, text: str) -> QLabel:
+        l = QLabel(text)
+        l.setStyleSheet("font-size: 11px; color: #94A3B8; font-weight: 600;")
+        return l
+
+    def _tiny_val(self, text: str) -> QLabel:
+        l = QLabel(text)
+        l.setStyleSheet("font-size: 11px; color: #E2E8F0; font-weight: 700;")
+        return l
+
+    def _mini_bar(self, color: str) -> QProgressBar:
+        bar = QProgressBar()
+        bar.setRange(0, 100)
+        bar.setValue(0)
+        bar.setTextVisible(False)
+        bar.setFixedHeight(5)
+        bar.setStyleSheet(
+            f"QProgressBar {{ background-color: #0B0F17; border: none; border-radius: 2px; }}"
+            f"QProgressBar::chunk {{ background-color: {color}; border-radius: 2px; }}"
+        )
+        return bar
+
+    def _make_btn(
+        self, label: str, kind: str, value: str, dot_color: Optional[str] = None, count: int = 0
+    ) -> _NavButton:
+        btn = _NavButton(label, count, dot_color)
+        btn.setProperty("nav_kind", kind)
+        btn.setProperty("nav_value", value)
+        btn.clicked.connect(lambda: self._on_nav_clicked(kind, value, btn))
+        self._nav_layout.addWidget(btn)
+        self._buttons.append(btn)
+        return btn
+
+    def _on_nav_clicked(self, kind: str, value: str, clicked_btn: _NavButton) -> None:
+        self._active_key = (kind, value)
+        for b in self._buttons:
+            b.setChecked(b is clicked_btn)
+        self.filter_changed.emit(kind, value)
+
+    def _clear_layout(self, layout: QVBoxLayout) -> None:
+        while layout.count():
+            item = layout.takeAt(0)
+            w = item.widget()
+            if w is not None:
+                if w in self._buttons:
+                    self._buttons.remove(w)
+                w.setParent(None)
+                w.deleteLater()
+
+    def update_counts(
+        self,
+        total: int,
+        recent: int,
+        favorites: int,
+        running: int,
+        hidden: int,
+        platform_counts: dict[str, int],
+        tag_counts: list[tuple[str, int]],
+        launcher_count: int = 0,
+    ) -> None:
+        self._btn_all.set_count(total)
+        self._btn_recent.set_count(recent)
+        self._btn_fav.set_count(favorites)
+        self._btn_running.set_count(running)
+        self._btn_running.setVisible(running > 0)
+        self._btn_hidden.set_count(hidden)
+        self._btn_hidden.setVisible(hidden > 0)
+        self._btn_launchers.set_count(launcher_count)
+
+        self._clear_layout(self._plat_layout)
+        self._plat_section_lbl.setVisible(bool(platform_counts))
+        for pkey, cnt in sorted(platform_counts.items(), key=lambda x: -x[1]):
+            pinfo = get_platform_info(pkey)
+            btn = _NavButton(pinfo["label"], cnt, pinfo["color"])
+            btn.setProperty("nav_kind", "platform")
+            btn.setProperty("nav_value", pkey)
+            btn.clicked.connect(lambda checked=False, k=pkey, b=btn: self._on_nav_clicked("platform", k, b))
+            if self._active_key == ("platform", pkey):
+                btn.setChecked(True)
+            self._plat_layout.addWidget(btn)
+            self._buttons.append(btn)
+
+        self._clear_layout(self._tag_layout)
+        self._tag_section_lbl.setVisible(bool(tag_counts))
+        for tag, cnt in tag_counts[:14]:
+            btn = _NavButton(tag, cnt, None)
+            btn.setProperty("nav_kind", "tag")
+            btn.setProperty("nav_value", tag)
+            btn.clicked.connect(lambda checked=False, t=tag, b=btn: self._on_nav_clicked("tag", t, b))
+            if self._active_key == ("tag", tag):
+                btn.setChecked(True)
+            self._tag_layout.addWidget(btn)
+            self._buttons.append(btn)
+
+    def update_system_stats(self, stats: SystemStats) -> None:
+        cpu = int(round(stats.cpu_percent))
+        ram = int(round(stats.ram_percent))
+        self._cpu_val.setText(f"{cpu}%")
+        self._cpu_bar.setValue(max(0, min(100, cpu)))
+        cpu_color = "#EF4444" if cpu >= 85 else ("#F59E0B" if cpu >= 65 else "#38BDF8")
+        self._cpu_bar.setStyleSheet(
+            f"QProgressBar {{ background-color: #0B0F17; border: none; border-radius: 2px; }}"
+            f"QProgressBar::chunk {{ background-color: {cpu_color}; border-radius: 2px; }}"
+        )
+
+        self._ram_val.setText(f"{stats.ram_used_gb:.1f}/{stats.ram_total_gb:.0f}G")
+        self._ram_bar.setValue(max(0, min(100, ram)))
+        ram_color = "#EF4444" if ram >= 88 else ("#F59E0B" if ram >= 72 else "#818CF8")
+        self._ram_bar.setStyleSheet(
+            f"QProgressBar {{ background-color: #0B0F17; border: none; border-radius: 2px; }}"
+            f"QProgressBar::chunk {{ background-color: {ram_color}; border-radius: 2px; }}"
+        )
+
+        if stats.battery_percent is None:
+            self._batt_row_widget.hide()
+        else:
+            self._batt_row_widget.show()
+            status = " (Đang sạc)" if stats.battery_plugged else ""
+            self._batt_val.setText(f"{stats.battery_percent}%{status}")
+            bcolor = "#EF4444" if (stats.battery_percent <= 20 and not stats.battery_plugged) else "#34D399"
+            self._batt_val.setStyleSheet(f"font-size: 11px; color: {bcolor}; font-weight: 700;")
+
+    def refresh_theme(self) -> None:
+        for b in self._buttons:
+            b.refresh_theme()
+
+    def select_collection(self, collection: str) -> None:
+        self._active_key = ("collection", collection)
+        mapping = {
+            "all": self._btn_all,
+            "recent": self._btn_recent,
+            "favorites": self._btn_fav,
+            "running": self._btn_running,
+            "hidden": self._btn_hidden,
+            "launchers": self._btn_launchers,
+        }
+        target = mapping.get(collection, self._btn_all)
+        for b in self._buttons:
+            b.setChecked(b is target)

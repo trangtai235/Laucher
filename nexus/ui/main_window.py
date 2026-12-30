@@ -1,0 +1,1293 @@
+import os
+import shlex
+import subprocess
+from pathlib import Path
+from typing import Optional
+
+from PyQt5.QtCore import QPoint, Qt, QThread, QTimer, pyqtSignal
+from PyQt5.QtGui import QDragEnterEvent, QDropEvent, QIcon, QKeySequence
+from PyQt5.QtWidgets import (
+    QAction,
+    QApplication,
+    QButtonGroup,
+    QFileDialog,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QMainWindow,
+    QMenu,
+    QMessageBox,
+    QPushButton,
+    QScrollArea,
+    QShortcut,
+    QStackedWidget,
+    QVBoxLayout,
+    QWidget,
+)
+
+from .. import APP_NAME
+from ..artwork_fetcher import download_artwork, search_game_artwork
+from ..config import COVERS_DIR, HEROES_DIR, ICONS_DIR, get_platform_info
+from ..database import GameDatabase
+from ..icon_extractor import extract_exe_icon, is_valid_image_file
+from ..launcher import GameLauncher
+from ..models import FilterState, Game, GameLauncherApp
+from ..monitor import SystemMonitor
+from ..scanners.launchers import scan_installed_launchers
+from ..scanners.riot import find_riot_game_icon_exe
+from ..utils import (
+    clean_game_title,
+    normalize_search_text,
+    open_folder_in_explorer,
+    parse_url_shortcut,
+    resolve_lnk_batch,
+)
+from .dialogs.artwork_dialog import ArtworkDialog
+from .dialogs.game_editor import GameEditorDialog
+from .dialogs.launcher_editor import LauncherEditorDialog
+from .dialogs.random_dialog import RandomPickerDialog
+from .dialogs.scanner_dialog import ScannerDialog
+from .dialogs.settings_dialog import SettingsDialog
+from .flow_layout import FlowLayout
+from .theme import get_current_theme, get_current_theme_name, get_stylesheet, set_current_theme
+from .tray import TrayController
+from .widgets.detail_panel import DetailPanel
+from .widgets.empty_state import EmptyStateWidget
+from .widgets.game_card import GameCard
+from .widgets.game_list_row import GameListRow
+from .widgets.launcher_dock import LauncherDock
+from .widgets.launchers_view import LaunchersView
+from .widgets.sidebar import Sidebar
+from .widgets.topbar import TopBar
+
+
+class _AutoArtWorker(QThread):
+    item_updated = pyqtSignal(int, str, str)  # game_id, cover_path, hero_path
+    progress = pyqtSignal(int, int, str)      # done, total, title
+    finished_all = pyqtSignal(int, int)       # updated, total
+
+    def __init__(self, games: list[Game]):
+        super().__init__()
+        self._games = games
+
+    def run(self):
+        total = len(self._games)
+        updated = 0
+        for idx, g in enumerate(self._games, start=1):
+            if self.isInterruptionRequested():
+                break
+            self.progress.emit(idx, total, g.title)
+            try:
+                results = search_game_artwork(g.title, timeout=6.0)
+                if not results:
+                    continue
+                first = results[0]
+                cover = download_artwork(
+                    first["cover_urls"], COVERS_DIR, f"auto_{g.id}_cov", (900, 1350), timeout=8.0
+                )
+                hero = ""
+                if not is_valid_image_file(g.hero_path):
+                    hero = download_artwork(
+                        first["hero_urls"], HEROES_DIR, f"auto_{g.id}_hero", (1920, 700), timeout=8.0
+                    ) or ""
+                if cover or hero:
+                    self.item_updated.emit(g.id, cover or "", hero or "")
+                    updated += 1
+            except Exception:
+                continue
+        self.finished_all.emit(updated, total)
+
+
+class _LauncherScanWorker(QThread):
+    finished_scan = pyqtSignal(list)
+
+    def run(self):
+        try:
+            items = scan_installed_launchers(db=None)
+            self.finished_scan.emit(items)
+        except Exception:
+            self.finished_scan.emit([])
+
+
+class _Toast(QLabel):
+    def __init__(self, parent: QWidget):
+        super().__init__(parent)
+        self.setAlignment(Qt.AlignCenter)
+        self.hide()
+        self._timer = QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.timeout.connect(self.hide)
+
+    def show_message(self, text: str, kind: str = "info", duration_ms: int = 3000) -> None:
+        theme = get_current_theme()
+        colors = {
+            "info": (theme["card"], theme["accent"]),
+            "success": ("#0D2D22", theme["play"]),
+            "error": ("#3A151A", theme["danger"]),
+        }
+        bg, border = colors.get(kind, colors["info"])
+        self.setStyleSheet(
+            f"background-color: {bg}; border: 1.5px solid {border}; border-radius: 10px; "
+            f"color: #F8FAFC; font-size: 13px; font-weight: 600; padding: 10px 18px;"
+        )
+        self.setText(text)
+        self.adjustSize()
+        pw, ph = self.parentWidget().width(), self.parentWidget().height()
+        self.move(max(16, (pw - self.width()) // 2), max(16, ph - self.height() - 24))
+        self.raise_()
+        self.show()
+        self._timer.start(duration_ms)
+
+
+class MainWindow(QMainWindow):
+    def __init__(self, db: GameDatabase, app_icon: Optional[QIcon] = None, parent=None):
+        super().__init__(parent)
+        self.db = db
+        self._app_icon = app_icon or QIcon()
+        self._force_quit = False
+        self._games_cache: list[Game] = []
+        self._launchers_cache: list[GameLauncherApp] = []
+        self._filtered_games: list[Game] = []
+        self._selected_game_id: Optional[int] = None
+        self._cards_by_id: dict[int, GameCard] = {}
+        self._rows_by_id: dict[int, GameListRow] = {}
+        self._art_worker: Optional[_AutoArtWorker] = None
+        self._launcher_scan_worker: Optional[_LauncherScanWorker] = None
+
+        self._view_mode = str(self.db.get_setting("view_mode", "grid"))
+        self._card_size = str(self.db.get_setting("card_size", "medium"))
+        self._theme_name = str(self.db.get_setting("theme_name", get_current_theme_name()))
+        set_current_theme(self._theme_name)
+        self._filter = FilterState(sort_by=str(self.db.get_setting("sort_by", "recent")))
+
+        self.setWindowTitle(APP_NAME)
+        if not self._app_icon.isNull():
+            self.setWindowIcon(self._app_icon)
+        self.resize(1360, 820)
+        self.setMinimumSize(980, 640)
+        self.setAcceptDrops(True)
+
+        # Core services
+        self.launcher = GameLauncher(self.db, self)
+        self.launcher.game_started.connect(self._on_game_started)
+        self.launcher.game_stopped.connect(self._on_game_stopped)
+        self.launcher.playtime_tick.connect(self._on_playtime_tick)
+        self.launcher.launch_failed.connect(self._on_launch_failed)
+
+        self.monitor = SystemMonitor(3000, self)
+
+        # Tray
+        self.tray = TrayController(self._app_icon, self)
+        self.tray.show_requested.connect(self.show_and_raise)
+        self.tray.scan_requested.connect(self._open_scanner)
+        self.tray.launch_game_requested.connect(self._launch_game)
+        self.tray.launch_launcher_requested.connect(self._open_launcher_app)
+        self.tray.quit_requested.connect(self._quit_app)
+        self.tray.show()
+
+        self._build_ui()
+        self._bind_shortcuts()
+
+        self.monitor.stats_updated.connect(self.sidebar.update_system_stats)
+        self.monitor.start()
+
+        self._repair_existing_library()
+        self.reload_library()
+
+        if self.db.get_setting("auto_scan_on_startup", False):
+            QTimer.singleShot(450, self._open_scanner)
+
+        if os.environ.get("NEXUS_NO_AUTO_FETCH") != "1":
+            QTimer.singleShot(900, self._auto_fetch_on_startup)
+
+    def _build_ui(self) -> None:
+        central = QWidget()
+        self.setCentralWidget(central)
+        main_row = QHBoxLayout(central)
+        main_row.setContentsMargins(0, 0, 0, 0)
+        main_row.setSpacing(0)
+
+        # Sidebar
+        self.sidebar = Sidebar()
+        self.sidebar.filter_changed.connect(self._on_sidebar_filter)
+        self.sidebar.settings_clicked.connect(self._open_settings)
+        main_row.addWidget(self.sidebar)
+
+        # Center column
+        center = QWidget()
+        center_col = QVBoxLayout(center)
+        center_col.setContentsMargins(0, 0, 0, 0)
+        center_col.setSpacing(0)
+
+        self.topbar = TopBar(self._filter.sort_by, self._theme_name)
+        self.topbar.search_changed.connect(self._on_search_changed)
+        self.topbar.sort_changed.connect(self._on_sort_changed)
+        self.topbar.theme_changed.connect(self.apply_theme)
+        self.topbar.random_clicked.connect(self._open_random_picker)
+        self.topbar.scan_clicked.connect(self._open_scanner)
+        self.topbar.add_clicked.connect(self._open_add_game)
+        center_col.addWidget(self.topbar)
+
+        # Quick Launchers Dock
+        self.launcher_dock = LauncherDock()
+        self.launcher_dock.launch_requested.connect(self._open_launcher_app)
+        self.launcher_dock.add_clicked.connect(self._open_add_launcher)
+        self.launcher_dock.manage_clicked.connect(self._open_launchers_hub)
+        self.launcher_dock.scan_clicked.connect(self._scan_installed_launchers)
+        self.launcher_dock.edit_requested.connect(self._open_edit_launcher)
+        self.launcher_dock.unpin_requested.connect(self._toggle_pin_launcher)
+        self.launcher_dock.open_folder_requested.connect(self._open_launcher_folder)
+        self.launcher_dock.delete_requested.connect(self._delete_launcher)
+        center_col.addWidget(self.launcher_dock)
+
+        # Games section header bar (hidden on Launchers Hub page)
+        self._sub_bar_widget = QWidget()
+        sub_bar = QHBoxLayout(self._sub_bar_widget)
+        sub_bar.setContentsMargins(20, 10, 20, 4)
+        sub_bar.setSpacing(8)
+        self._heading_lbl = QLabel("Tất cả game")
+        self._heading_lbl.setStyleSheet("font-size: 16px; font-weight: 800; color: #F8FAFC;")
+        self._count_lbl = QLabel("0 trò chơi")
+        self._count_lbl.setStyleSheet("font-size: 12px; color: #7A88A8; font-weight: 600;")
+        sub_bar.addWidget(self._heading_lbl)
+        sub_bar.addWidget(self._count_lbl)
+
+        self._btn_fetch_missing = QPushButton("Tải ảnh bìa thiếu")
+        self._btn_fetch_missing.setObjectName("ChipButton")
+        self._btn_fetch_missing.setCursor(Qt.PointingHandCursor)
+        self._btn_fetch_missing.setToolTip("Tự động tìm & tải ảnh bìa từ Steam và Wikipedia cho game chưa có ảnh")
+        self._btn_fetch_missing.clicked.connect(self._fetch_missing_artwork)
+        self._btn_fetch_missing.hide()
+        sub_bar.addWidget(self._btn_fetch_missing)
+
+        sub_bar.addStretch()
+
+        # Card size segmented control
+        self._size_group = QFrame()
+        self._size_group.setObjectName("SegmentGroup")
+        sz_layout = QHBoxLayout(self._size_group)
+        sz_layout.setContentsMargins(3, 3, 3, 3)
+        sz_layout.setSpacing(2)
+        self._sz_btn_group = QButtonGroup(self)
+        self._sz_btn_group.setExclusive(True)
+        for skey, slbl in (("small", "S"), ("medium", "M"), ("large", "L")):
+            b = QPushButton(slbl)
+            b.setObjectName("SegmentButton")
+            b.setCheckable(True)
+            b.setFixedWidth(28)
+            b.setChecked(skey == self._card_size)
+            b.clicked.connect(lambda checked=False, k=skey: self._on_card_size_changed(k))
+            self._sz_btn_group.addButton(b)
+            sz_layout.addWidget(b)
+        self._size_group.setVisible(self._view_mode != "list")
+        sub_bar.addWidget(self._size_group)
+
+        # View mode segmented control
+        vm_group = QFrame()
+        vm_group.setObjectName("SegmentGroup")
+        vm_layout = QHBoxLayout(vm_group)
+        vm_layout.setContentsMargins(3, 3, 3, 3)
+        vm_layout.setSpacing(2)
+        self._vm_btn_group = QButtonGroup(self)
+        self._vm_btn_group.setExclusive(True)
+        self._btn_grid = QPushButton("Lưới")
+        self._btn_grid.setObjectName("SegmentButton")
+        self._btn_grid.setCheckable(True)
+        self._btn_list = QPushButton("Danh sách")
+        self._btn_list.setObjectName("SegmentButton")
+        self._btn_list.setCheckable(True)
+        self._vm_btn_group.addButton(self._btn_grid)
+        self._vm_btn_group.addButton(self._btn_list)
+        vm_layout.addWidget(self._btn_grid)
+        vm_layout.addWidget(self._btn_list)
+        if self._view_mode == "list":
+            self._btn_list.setChecked(True)
+        else:
+            self._btn_grid.setChecked(True)
+        self._btn_grid.clicked.connect(lambda: self._on_view_mode_changed("grid"))
+        self._btn_list.clicked.connect(lambda: self._on_view_mode_changed("list"))
+        sub_bar.addWidget(vm_group)
+
+        center_col.addWidget(self._sub_bar_widget)
+
+        self._stack = QStackedWidget()
+
+        # Page 0: Grid view
+        self._grid_scroll = QScrollArea()
+        self._grid_scroll.setWidgetResizable(True)
+        self._grid_scroll.setFrameShape(QFrame.NoFrame)
+        self._grid_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self._grid_host = QWidget()
+        self._flow_layout = FlowLayout(self._grid_host, margin=18, h_spacing=16, v_spacing=18)
+        self._grid_scroll.setWidget(self._grid_host)
+        self._stack.addWidget(self._grid_scroll)
+
+        # Page 1: List view
+        self._list_scroll = QScrollArea()
+        self._list_scroll.setWidgetResizable(True)
+        self._list_scroll.setFrameShape(QFrame.NoFrame)
+        self._list_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self._list_host = QWidget()
+        self._list_layout = QVBoxLayout(self._list_host)
+        self._list_layout.setContentsMargins(18, 10, 18, 18)
+        self._list_layout.setSpacing(8)
+        self._list_scroll.setWidget(self._list_host)
+        self._stack.addWidget(self._list_scroll)
+
+        # Page 2: Empty state
+        self._empty_state = EmptyStateWidget()
+        self._empty_state.scan_clicked.connect(self._open_scanner)
+        self._empty_state.add_clicked.connect(self._open_add_game)
+        self._empty_state.folder_clicked.connect(self._quick_scan_folder)
+        self._empty_state.reset_filter_clicked.connect(self._reset_filters)
+        self._stack.addWidget(self._empty_state)
+
+        # Page 3: Other Game Launchers Hub
+        self.launchers_view = LaunchersView()
+        self.launchers_view.launch_requested.connect(self._open_launcher_app)
+        self.launchers_view.scan_clicked.connect(self._scan_installed_launchers)
+        self.launchers_view.add_clicked.connect(self._open_add_launcher)
+        self.launchers_view.pin_toggled.connect(self._toggle_pin_launcher)
+        self.launchers_view.edit_requested.connect(self._open_edit_launcher)
+        self.launchers_view.open_folder_requested.connect(self._open_launcher_folder)
+        self.launchers_view.delete_requested.connect(self._delete_launcher)
+        self._stack.addWidget(self.launchers_view)
+
+        center_col.addWidget(self._stack, 1)
+        main_row.addWidget(center, 1)
+
+        # Right Detail Panel
+        self.detail_panel = DetailPanel()
+        self.detail_panel.closed.connect(self._close_detail_panel)
+        self.detail_panel.launch_requested.connect(self._launch_game)
+        self.detail_panel.stop_tracking_requested.connect(self.launcher.stop_tracking)
+        self.detail_panel.favorite_toggled.connect(self._toggle_favorite)
+        self.detail_panel.rating_changed.connect(self._set_rating)
+        self.detail_panel.notes_changed.connect(self._set_notes)
+        self.detail_panel.tags_changed.connect(self._set_tags)
+        self.detail_panel.edit_requested.connect(self._open_edit_game)
+        self.detail_panel.artwork_requested.connect(self._open_artwork_for_game)
+        self.detail_panel.open_folder_requested.connect(self._open_game_folder)
+        self.detail_panel.hide_toggled.connect(self._toggle_hide_game)
+        self.detail_panel.delete_requested.connect(self._delete_game)
+        self.detail_panel.hide()
+        main_row.addWidget(self.detail_panel)
+
+        self._toast = _Toast(central)
+
+    def _bind_shortcuts(self) -> None:
+        QShortcut(QKeySequence("Ctrl+K"), self, activated=self.topbar.focus_search)
+        QShortcut(QKeySequence("Ctrl+F"), self, activated=self.topbar.focus_search)
+        QShortcut(QKeySequence("Ctrl+N"), self, activated=self._open_add_game)
+        QShortcut(QKeySequence("F5"), self, activated=self._open_scanner)
+        QShortcut(QKeySequence("Ctrl+R"), self, activated=self._open_random_picker)
+        QShortcut(QKeySequence("Escape"), self, activated=self._on_escape)
+
+    def _on_escape(self) -> None:
+        if self.topbar.search_input.text():
+            self.topbar.search_input.clear()
+        elif self.detail_panel.isVisible():
+            self._close_detail_panel()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if hasattr(self, "_toast") and self._toast.isVisible():
+            pw, ph = self.centralWidget().width(), self.centralWidget().height()
+            self._toast.move(max(16, (pw - self._toast.width()) // 2), max(16, ph - self._toast.height() - 24))
+
+    def show_toast(self, message: str, kind: str = "info", duration_ms: int = 3000) -> None:
+        self._toast.show_message(message, kind=kind, duration_ms=duration_ms)
+
+    # ---------- Live Theme Switching ----------
+    def apply_theme(self, theme_name: str) -> None:
+        if not theme_name:
+            return
+        self._theme_name = theme_name
+        self.db.set_setting("theme_name", theme_name)
+        app = QApplication.instance()
+        ss = get_stylesheet(theme_name)
+        if app is not None:
+            app.setStyleSheet(ss)
+        self.topbar.set_theme_ui(theme_name)
+        self.sidebar.refresh_theme()
+        self.launcher_dock.refresh_theme()
+        self.launchers_view.refresh_theme()
+        for card in self._cards_by_id.values():
+            card.update()
+        if self._selected_game_id is not None and self.detail_panel.isVisible():
+            sel = self._get_game(self._selected_game_id)
+            if sel:
+                self.detail_panel.set_game(
+                    sel,
+                    running=self.launcher.is_running(sel.id),
+                    elapsed_seconds=self.launcher.get_elapsed_seconds(sel.id),
+                )
+
+    # ---------- Library Repair & Auto-Fetch ----------
+    def _repair_existing_library(self) -> None:
+        """Idempotent migration repairing old Riot names/icons already saved in library.db."""
+        try:
+            games = self.db.list_games(include_hidden=True)
+            for g in games:
+                changed = False
+                if g.platform == "riot":
+                    ext = (g.external_id or "").lower()
+                    if ext.startswith("teamfighttactics") or ext.startswith("teamfight_tactics"):
+                        want = "Đấu Trường Chân Lý (PBE)" if "pbe" in ext else "Đấu Trường Chân Lý"
+                        if g.title.strip().lower().startswith("teamfight"):
+                            g.title = want
+                            g.sort_title = want.lower()
+                            changed = True
+                    # Replace generic RiotClientServices fist icon with real per-game executable icon
+                    prod = ext.split(".", 1)[0] if "." in ext else ext
+                    if prod and g.install_dir:
+                        real_exe = find_riot_game_icon_exe(prod, g.install_dir)
+                        if real_exe:
+                            new_icon = extract_exe_icon(real_exe, ICONS_DIR)
+                            if new_icon and new_icon != g.icon_path:
+                                g.icon_path = new_icon
+                                changed = True
+                if changed:
+                    self.db.update_game(g)
+        except Exception:
+            pass
+
+    def _auto_fetch_on_startup(self) -> None:
+        if self._art_worker and self._art_worker.isRunning():
+            return
+        targets = [
+            g for g in self._games_cache
+            if not g.is_hidden and not is_valid_image_file(g.cover_path)
+            and g.title.strip().lower() != "spacewar"
+        ]
+        if targets:
+            self._fetch_missing_artwork()
+
+    # ---------- Library & Launchers Refresh ----------
+    def reload_library(self) -> None:
+        self._games_cache = self.db.list_games(include_hidden=True)
+        self._launchers_cache = self.db.list_launchers(pinned_only=False)
+
+        visible = [g for g in self._games_cache if not g.is_hidden]
+        hidden = [g for g in self._games_cache if g.is_hidden]
+        recent = [g for g in visible if g.last_played_at]
+        favs = [g for g in visible if g.is_favorite]
+        running_ids = self.launcher.running_game_ids()
+
+        self.sidebar.update_counts(
+            total=len(visible),
+            recent=len(recent),
+            favorites=len(favs),
+            running=len(running_ids),
+            hidden=len(hidden),
+            platform_counts=self.db.get_platform_counts(),
+            tag_counts=self.db.get_all_tags(),
+            launcher_count=len(self._launchers_cache),
+        )
+        self.tray.update_recent_games(self._games_cache)
+        self.tray.update_launchers(self._launchers_cache)
+        self.launcher_dock.set_launchers(self._launchers_cache)
+        self.launchers_view.set_launchers(self._launchers_cache)
+
+        missing_art = sum(1 for g in visible if not is_valid_image_file(g.cover_path))
+        if missing_art > 0 and (self._art_worker is None or not self._art_worker.isRunning()):
+            self._btn_fetch_missing.setText(f"Tải ảnh bìa thiếu ({missing_art})")
+            self._btn_fetch_missing.setEnabled(True)
+            self._btn_fetch_missing.show()
+        elif self._art_worker is None or not self._art_worker.isRunning():
+            self._btn_fetch_missing.hide()
+
+        self._apply_filter_and_render()
+
+        if self._selected_game_id is not None:
+            sel = self._get_game(self._selected_game_id)
+            if sel is not None and self.detail_panel.isVisible():
+                self.detail_panel.set_game(
+                    sel,
+                    running=self.launcher.is_running(sel.id),
+                    elapsed_seconds=self.launcher.get_elapsed_seconds(sel.id),
+                )
+            elif sel is None:
+                self._selected_game_id = None
+                self.detail_panel.hide()
+
+    def _get_game(self, game_id: int) -> Optional[Game]:
+        return next((g for g in self._games_cache if g.id == game_id), None)
+
+    def _get_launcher(self, launcher_id: int) -> Optional[GameLauncherApp]:
+        return next((l for l in self._launchers_cache if l.id == launcher_id), None)
+
+    def _apply_filter_and_render(self) -> None:
+        show_dock = bool(self.db.get_setting("show_launcher_dock", True))
+        if self._filter.collection == "launchers" and not self._filter.platform and not self._filter.tag:
+            self.launcher_dock.hide()
+            self._sub_bar_widget.hide()
+            self.detail_panel.hide()
+            self._stack.setCurrentIndex(3)
+            return
+
+        self.launcher_dock.setVisible(show_dock)
+        self._sub_bar_widget.show()
+
+        f = self._filter
+        running_ids = self.launcher.running_game_ids()
+        heading = "Tất cả game"
+
+        if f.collection == "hidden":
+            pool = [g for g in self._games_cache if g.is_hidden]
+            heading = "Game đã ẩn"
+        else:
+            pool = [g for g in self._games_cache if not g.is_hidden]
+            if f.collection == "recent":
+                pool = [g for g in pool if g.last_played_at]
+                heading = "Chơi gần đây"
+            elif f.collection == "favorites":
+                pool = [g for g in pool if g.is_favorite]
+                heading = "Yêu thích"
+            elif f.collection == "running":
+                pool = [g for g in pool if g.id in running_ids]
+                heading = "Đang chạy"
+
+        if f.platform:
+            pool = [g for g in pool if g.platform == f.platform]
+            heading = get_platform_info(f.platform)["label"]
+
+        if f.tag:
+            pool = [g for g in pool if any(t.lower() == f.tag.lower() for t in g.tags)]
+            heading = f"Thể loại: {f.tag}"
+
+        q_norm = normalize_search_text(f.query)
+        if q_norm:
+            pool = [
+                g for g in pool
+                if q_norm in normalize_search_text(g.title)
+                or any(q_norm in normalize_search_text(t) for t in g.tags)
+                or q_norm in normalize_search_text(g.platform)
+                or q_norm in normalize_search_text(g.notes)
+            ]
+
+        if f.sort_by == "recent":
+            pool.sort(key=lambda g: (g.last_played_at or "", g.added_at or ""), reverse=True)
+        elif f.sort_by == "title_asc":
+            pool.sort(key=lambda g: normalize_search_text(g.title))
+        elif f.sort_by == "title_desc":
+            pool.sort(key=lambda g: normalize_search_text(g.title), reverse=True)
+        elif f.sort_by == "playtime":
+            pool.sort(key=lambda g: (g.total_playtime_seconds, g.play_count), reverse=True)
+        elif f.sort_by == "rating":
+            pool.sort(key=lambda g: (g.rating, g.total_playtime_seconds), reverse=True)
+        elif f.sort_by == "added":
+            pool.sort(key=lambda g: g.added_at or "", reverse=True)
+
+        self._filtered_games = pool
+        self._heading_lbl.setText(heading)
+        self._count_lbl.setText(f"{len(pool)} trò chơi")
+        self._render_games()
+
+    def _clear_list_view(self) -> None:
+        self._rows_by_id.clear()
+        while self._list_layout.count():
+            item = self._list_layout.takeAt(0)
+            w = item.widget()
+            if w is not None:
+                w.setParent(None)
+                w.deleteLater()
+
+    def _render_games(self) -> None:
+        self._cards_by_id.clear()
+        self._flow_layout.clear_widgets()
+        self._clear_list_view()
+
+        if not self._filtered_games:
+            has_any = len(self._games_cache) > 0
+            self._empty_state.set_mode(filter_empty=has_any)
+            self._stack.setCurrentIndex(2)
+            return
+
+        running_ids = self.launcher.running_game_ids()
+
+        if self._view_mode == "list":
+            for g in self._filtered_games:
+                row = GameListRow(
+                    g,
+                    selected=(g.id == self._selected_game_id),
+                    running=(g.id in running_ids),
+                    elapsed_seconds=self.launcher.get_elapsed_seconds(g.id) if g.id else 0,
+                )
+                row.clicked.connect(self._select_game)
+                row.launch_requested.connect(self._launch_game)
+                row.favorite_toggled.connect(self._toggle_favorite)
+                row.context_menu_requested.connect(self._show_context_menu)
+                self._list_layout.addWidget(row)
+                if g.id is not None:
+                    self._rows_by_id[g.id] = row
+            self._list_layout.addStretch()
+            self._stack.setCurrentIndex(1)
+        else:
+            for g in self._filtered_games:
+                card = GameCard(
+                    g,
+                    size_key=self._card_size,
+                    selected=(g.id == self._selected_game_id),
+                    running=(g.id in running_ids),
+                    elapsed_seconds=self.launcher.get_elapsed_seconds(g.id) if g.id else 0,
+                )
+                card.clicked.connect(self._select_game)
+                card.launch_requested.connect(self._launch_game)
+                card.favorite_toggled.connect(self._toggle_favorite)
+                card.context_menu_requested.connect(self._show_context_menu)
+                self._flow_layout.addWidget(card)
+                if g.id is not None:
+                    self._cards_by_id[g.id] = card
+            self._grid_host.updateGeometry()
+            self._stack.setCurrentIndex(0)
+
+    # ---------- Auto-Fetch Missing Artwork ----------
+    def _fetch_missing_artwork(self) -> None:
+        if self._art_worker and self._art_worker.isRunning():
+            return
+        targets = [
+            g for g in self._games_cache
+            if not g.is_hidden and not is_valid_image_file(g.cover_path)
+        ]
+        if not targets:
+            self.show_toast("Tất cả game đều đã có ảnh bìa đầy đủ!", "success")
+            return
+        self._btn_fetch_missing.setEnabled(False)
+        self._btn_fetch_missing.setText(f"Đang tải 0/{len(targets)}...")
+        self._btn_fetch_missing.show()
+        self._art_worker = _AutoArtWorker(targets)
+        self._art_worker.progress.connect(
+            lambda done, total, title: self._btn_fetch_missing.setText(f"Đang tải {done}/{total}...")
+        )
+        self._art_worker.item_updated.connect(self._on_auto_art_item)
+        self._art_worker.finished_all.connect(self._on_auto_art_finished)
+        self._art_worker.start()
+
+    def _on_auto_art_item(self, game_id: int, cover: str, hero: str) -> None:
+        g = self.db.get_game(game_id)
+        if not g:
+            return
+        if cover:
+            g.cover_path = cover
+        if hero:
+            g.hero_path = hero
+        self.db.update_game(g)
+        cached = self._get_game(game_id)
+        if cached:
+            if cover:
+                cached.cover_path = cover
+            if hero:
+                cached.hero_path = hero
+            if game_id in self._cards_by_id:
+                self._cards_by_id[game_id].update_game(cached)
+            if self._selected_game_id == game_id and self.detail_panel.isVisible():
+                self.detail_panel.set_game(
+                    cached,
+                    running=self.launcher.is_running(game_id),
+                    elapsed_seconds=self.launcher.get_elapsed_seconds(game_id),
+                )
+
+    def _on_auto_art_finished(self, updated: int, total: int) -> None:
+        self.reload_library()
+        if updated > 0:
+            self.show_toast(f"Đã tự động tải ảnh bìa cho {updated}/{total} game!", "success")
+        else:
+            self.show_toast("Không tìm thêm được ảnh mới (kiểm tra kết nối mạng).", "info")
+
+    # ---------- Filter Slots ----------
+    def _on_sidebar_filter(self, kind: str, value) -> None:
+        self._filter.platform = None
+        self._filter.tag = None
+        if kind == "collection":
+            self._filter.collection = str(value)
+        elif kind == "platform":
+            self._filter.collection = "all"
+            self._filter.platform = str(value)
+        elif kind == "tag":
+            self._filter.collection = "all"
+            self._filter.tag = str(value)
+        self._apply_filter_and_render()
+
+    def _open_launchers_hub(self) -> None:
+        self._filter.platform = None
+        self._filter.tag = None
+        self._filter.collection = "launchers"
+        self.sidebar.select_collection("launchers")
+        self._apply_filter_and_render()
+
+    def _on_search_changed(self, text: str) -> None:
+        self._filter.query = text
+        if self._filter.collection == "launchers":
+            self._filter.collection = "all"
+            self.sidebar.select_collection("all")
+        self._apply_filter_and_render()
+
+    def _on_sort_changed(self, sort_by: str) -> None:
+        self._filter.sort_by = sort_by
+        self.db.set_setting("sort_by", sort_by)
+        self._apply_filter_and_render()
+
+    def _on_view_mode_changed(self, mode: str) -> None:
+        self._view_mode = mode
+        self.db.set_setting("view_mode", mode)
+        if mode == "list":
+            self._btn_list.setChecked(True)
+            self._size_group.setVisible(False)
+        else:
+            self._btn_grid.setChecked(True)
+            self._size_group.setVisible(True)
+        self._render_games()
+
+    def _on_card_size_changed(self, size_key: str) -> None:
+        self._card_size = size_key
+        self.db.set_setting("card_size", size_key)
+        if self._view_mode == "grid":
+            self._render_games()
+
+    def _reset_filters(self) -> None:
+        self.topbar.search_input.clear()
+        self._filter.collection = "all"
+        self._filter.platform = None
+        self._filter.tag = None
+        self._filter.query = ""
+        self.sidebar.select_collection("all")
+        self._apply_filter_and_render()
+
+    # ---------- Game Launchers Actions ----------
+    def _open_launcher_app(self, launcher_id: int) -> None:
+        app = self._get_launcher(launcher_id)
+        if not app:
+            return
+        ltype = (app.launch_type or "exe").lower()
+        exe = (app.executable_path or "").strip()
+        try:
+            if ltype == "exe":
+                p = Path(exe)
+                if not p.is_file():
+                    self.show_toast(f"Không tìm thấy tệp Launcher: {exe}", "error")
+                    return
+                cmd = [str(p)]
+                if app.launch_args.strip():
+                    try:
+                        cmd.extend(shlex.split(app.launch_args, posix=False))
+                    except ValueError:
+                        cmd.append(app.launch_args.strip())
+                cwd = app.working_dir if app.working_dir and Path(app.working_dir).is_dir() else str(p.parent)
+                subprocess.Popen(cmd, cwd=cwd)
+            elif ltype in ("uri", "lnk"):
+                os.startfile(exe)
+            elif ltype == "uwp":
+                subprocess.Popen(["explorer.exe", exe])
+            else:
+                self.show_toast(f"Kiểu khởi chạy không hỗ trợ: {ltype}", "error")
+                return
+            self.db.record_launcher_open(launcher_id)
+            self.reload_library()
+            self.show_toast(f"Đang mở {app.name}...", "success")
+        except Exception as exc:
+            self.show_toast(f"Không thể mở {app.name}: {exc}", "error")
+
+    def _scan_installed_launchers(self) -> None:
+        if self._launcher_scan_worker and self._launcher_scan_worker.isRunning():
+            return
+        self.show_toast("Đang quét các trình khởi chạy trên laptop...", "info")
+        self._launcher_scan_worker = _LauncherScanWorker()
+        self._launcher_scan_worker.finished_scan.connect(self._on_launchers_scanned)
+        self._launcher_scan_worker.start()
+
+    def _on_launchers_scanned(self, found: list) -> None:
+        added = 0
+        for d in found:
+            if self.db.find_duplicate_launcher(d.executable_path, d.launch_args, d.name):
+                continue
+            icon_out = ""
+            if d.icon_path and Path(d.icon_path).is_file():
+                icon_out = extract_exe_icon(d.icon_path, ICONS_DIR) or ""
+            self.db.add_launcher(
+                GameLauncherApp(
+                    name=d.name,
+                    category=d.category,
+                    launch_type=d.launch_type,
+                    executable_path=d.executable_path,
+                    launch_args=d.launch_args,
+                    working_dir=d.working_dir,
+                    icon_path=icon_out,
+                    accent_color=d.accent_color,
+                    is_pinned=d.is_pinned,
+                )
+            )
+            added += 1
+        self.reload_library()
+        if added > 0:
+            self.show_toast(f"Đã tìm thấy & thêm {added} trình khởi chạy!", "success")
+        else:
+            self.show_toast("Tất cả trình khởi chạy trên máy đều đã có trong danh sách.", "info")
+
+    def _open_add_launcher(self) -> None:
+        dlg = LauncherEditorDialog(None, self)
+        if dlg.exec_() and dlg.result_launcher:
+            saved = self.db.add_launcher(dlg.result_launcher)
+            self.reload_library()
+            self.show_toast(f"Đã thêm launcher '{saved.name}'!", "success")
+
+    def _open_edit_launcher(self, launcher_id: int) -> None:
+        app = self._get_launcher(launcher_id)
+        if not app:
+            return
+        dlg = LauncherEditorDialog(app, self)
+        if dlg.exec_() and dlg.result_launcher:
+            self.db.update_launcher(dlg.result_launcher)
+            self.reload_library()
+            self.show_toast(f"Đã cập nhật '{dlg.result_launcher.name}'", "success")
+
+    def _toggle_pin_launcher(self, launcher_id: int) -> None:
+        app = self._get_launcher(launcher_id)
+        if not app:
+            return
+        app.is_pinned = not app.is_pinned
+        self.db.update_launcher(app)
+        self.reload_library()
+        self.show_toast(
+            f"Đã ghim '{app.name}' lên thanh nhanh" if app.is_pinned else f"Đã bỏ ghim '{app.name}'",
+            "info",
+        )
+
+    def _open_launcher_folder(self, launcher_id: int) -> None:
+        app = self._get_launcher(launcher_id)
+        if not app:
+            return
+        target = app.working_dir or app.executable_path
+        if not open_folder_in_explorer(target):
+            self.show_toast("Không tìm thấy thư mục cài đặt Launcher.", "error")
+
+    def _delete_launcher(self, launcher_id: int) -> None:
+        app = self._get_launcher(launcher_id)
+        if not app:
+            return
+        ans = QMessageBox.question(
+            self,
+            "Xóa trình khởi chạy",
+            f"Xóa '{app.name}' khỏi Nexus?\n(Ứng dụng gốc trên máy vẫn được giữ nguyên.)",
+            QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.No,
+        )
+        if ans == QMessageBox.Yes:
+            self.db.delete_launcher(launcher_id)
+            self.reload_library()
+            self.show_toast(f"Đã xóa '{app.name}'", "info")
+
+    # ---------- Game Selection & Actions ----------
+    def _select_game(self, game_id: int) -> None:
+        old = self._selected_game_id
+        self._selected_game_id = game_id
+        if old is not None:
+            if old in self._cards_by_id:
+                self._cards_by_id[old].set_selected(False)
+            if old in self._rows_by_id:
+                self._rows_by_id[old].set_selected(False)
+        if game_id in self._cards_by_id:
+            self._cards_by_id[game_id].set_selected(True)
+        if game_id in self._rows_by_id:
+            self._rows_by_id[game_id].set_selected(True)
+
+        g = self._get_game(game_id)
+        if g:
+            self.detail_panel.set_game(
+                g,
+                running=self.launcher.is_running(game_id),
+                elapsed_seconds=self.launcher.get_elapsed_seconds(game_id),
+            )
+
+    def _close_detail_panel(self) -> None:
+        self.detail_panel.hide()
+        if self._selected_game_id is not None:
+            if self._selected_game_id in self._cards_by_id:
+                self._cards_by_id[self._selected_game_id].set_selected(False)
+            if self._selected_game_id in self._rows_by_id:
+                self._rows_by_id[self._selected_game_id].set_selected(False)
+        self._selected_game_id = None
+
+    def _launch_game(self, game_id: int) -> None:
+        g = self._get_game(game_id)
+        if not g:
+            return
+        if self.launcher.is_running(game_id):
+            self._select_game(game_id)
+            return
+        ok = self.launcher.launch_game(g)
+        if ok and self.db.get_setting("minimize_to_tray_on_launch", True):
+            self.hide()
+            self.tray.notify("Nexus Game Launcher", f"Đang mở {g.title}...")
+
+    def _on_game_started(self, game_id: int, title: str) -> None:
+        self.show_toast(f"Đang khởi chạy {title}...", "success")
+        if game_id in self._cards_by_id:
+            self._cards_by_id[game_id].set_running(True, 0)
+        if game_id in self._rows_by_id:
+            self._rows_by_id[game_id].set_running(True, 0)
+        if self._selected_game_id == game_id:
+            self.detail_panel.set_running_state(True, 0)
+        self.reload_library()
+
+    def _on_game_stopped(self, game_id: int, duration: int) -> None:
+        self.reload_library()
+        g = self._get_game(game_id)
+        if g and duration >= 60:
+            self.show_toast(f"Đã lưu phiên chơi {g.title} ({duration // 60} phút)", "info")
+
+    def _on_playtime_tick(self, game_id: int, elapsed: int) -> None:
+        if game_id in self._cards_by_id:
+            self._cards_by_id[game_id].set_running(True, elapsed)
+        if game_id in self._rows_by_id:
+            self._rows_by_id[game_id].set_running(True, elapsed)
+        if self._selected_game_id == game_id:
+            self.detail_panel.set_running_state(True, elapsed)
+
+    def _on_launch_failed(self, game_id: int, msg: str) -> None:
+        self.show_and_raise()
+        self.show_toast(msg, "error", 4000)
+
+    def _toggle_favorite(self, game_id: int) -> None:
+        g = self._get_game(game_id)
+        if not g:
+            return
+        g.is_favorite = not g.is_favorite
+        self.db.update_game(g)
+        self.show_toast(
+            f"Đã thêm '{g.title}' vào Yêu thích" if g.is_favorite else f"Đã bỏ Yêu thích '{g.title}'",
+            "info",
+        )
+        self.reload_library()
+
+    def _set_rating(self, game_id: int, rating: int) -> None:
+        g = self._get_game(game_id)
+        if not g:
+            return
+        g.rating = rating
+        self.db.update_game(g)
+        self.reload_library()
+
+    def _set_notes(self, game_id: int, notes: str) -> None:
+        g = self._get_game(game_id)
+        if not g:
+            return
+        g.notes = notes
+        self.db.update_game(g)
+
+    def _set_tags(self, game_id: int, tags: list[str]) -> None:
+        g = self._get_game(game_id)
+        if not g:
+            return
+        g.tags = tags
+        self.db.update_game(g)
+        self.reload_library()
+
+    def _toggle_hide_game(self, game_id: int) -> None:
+        g = self._get_game(game_id)
+        if not g:
+            return
+        g.is_hidden = not g.is_hidden
+        self.db.update_game(g)
+        self.show_toast(
+            f"Đã ẩn '{g.title}'" if g.is_hidden else f"Đã hiện lại '{g.title}'", "info"
+        )
+        if g.is_hidden and self._filter.collection != "hidden":
+            self.detail_panel.hide()
+            self._selected_game_id = None
+        self.reload_library()
+
+    def _open_game_folder(self, game_id: int) -> None:
+        g = self._get_game(game_id)
+        if not g:
+            return
+        target = g.install_dir or g.working_dir or g.executable_path
+        if not open_folder_in_explorer(target):
+            self.show_toast("Không tìm thấy thư mục cài đặt game.", "error")
+
+    def _delete_game(self, game_id: int) -> None:
+        g = self._get_game(game_id)
+        if not g:
+            return
+        ans = QMessageBox.question(
+            self,
+            "Xóa khỏi thư viện",
+            f"Xóa '{g.title}' khỏi Nexus Launcher?\n(Tệp game gốc trên laptop vẫn được giữ nguyên.)",
+            QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.No,
+        )
+        if ans == QMessageBox.Yes:
+            self.db.delete_game(game_id)
+            if self._selected_game_id == game_id:
+                self._selected_game_id = None
+                self.detail_panel.hide()
+            self.show_toast(f"Đã xóa '{g.title}' khỏi danh sách", "info")
+            self.reload_library()
+
+    def _show_context_menu(self, game_id: int, global_pos: QPoint) -> None:
+        g = self._get_game(game_id)
+        if not g:
+            return
+        menu = QMenu(self)
+        if self.launcher.is_running(game_id):
+            a_stop = QAction("■  Dừng theo dõi phiên chơi", menu)
+            a_stop.triggered.connect(lambda: self.launcher.stop_tracking(game_id))
+            menu.addAction(a_stop)
+        else:
+            a_play = QAction("▶  Chơi ngay", menu)
+            a_play.triggered.connect(lambda: self._launch_game(game_id))
+            menu.addAction(a_play)
+
+        a_fav = QAction("★  Bỏ Yêu thích" if g.is_favorite else "☆  Thêm vào Yêu thích", menu)
+        a_fav.triggered.connect(lambda: self._toggle_favorite(game_id))
+        menu.addAction(a_fav)
+
+        a_folder = QAction("Mở thư mục cài đặt", menu)
+        a_folder.triggered.connect(lambda: self._open_game_folder(game_id))
+        menu.addAction(a_folder)
+
+        menu.addSeparator()
+        a_art = QAction("Đổi / Tìm ảnh bìa online", menu)
+        a_art.triggered.connect(lambda: self._open_artwork_for_game(game_id))
+        menu.addAction(a_art)
+
+        a_edit = QAction("Chỉnh sửa thông tin", menu)
+        a_edit.triggered.connect(lambda: self._open_edit_game(game_id))
+        menu.addAction(a_edit)
+
+        a_hide = QAction("Hiện lại game" if g.is_hidden else "Ẩn game", menu)
+        a_hide.triggered.connect(lambda: self._toggle_hide_game(game_id))
+        menu.addAction(a_hide)
+
+        menu.addSeparator()
+        a_del = QAction("Xóa khỏi thư viện", menu)
+        a_del.triggered.connect(lambda: self._delete_game(game_id))
+        menu.addAction(a_del)
+
+        menu.exec_(global_pos)
+
+    # ---------- Dialogs ----------
+    def _open_add_game(self) -> None:
+        dlg = GameEditorDialog(None, self)
+        if dlg.exec_() and dlg.result_game:
+            saved = self.db.add_game(dlg.result_game)
+            self.reload_library()
+            if saved.id is not None:
+                self._select_game(saved.id)
+            self.show_toast(f"Đã thêm '{saved.title}'", "success")
+
+    def _open_edit_game(self, game_id: int) -> None:
+        g = self._get_game(game_id)
+        if not g:
+            return
+        dlg = GameEditorDialog(g, self)
+        if dlg.exec_() and dlg.result_game:
+            self.db.update_game(dlg.result_game)
+            self.reload_library()
+            self._select_game(game_id)
+            self.show_toast(f"Đã cập nhật '{dlg.result_game.title}'", "success")
+
+    def _open_artwork_for_game(self, game_id: int) -> None:
+        g = self._get_game(game_id)
+        if not g:
+            return
+        dlg = ArtworkDialog(g.title, self)
+        if dlg.exec_():
+            if dlg.selected_cover:
+                g.cover_path = dlg.selected_cover
+            if dlg.selected_hero:
+                g.hero_path = dlg.selected_hero
+            self.db.update_game(g)
+            self.reload_library()
+            self.show_toast(f"Đã cập nhật ảnh bìa cho '{g.title}'", "success")
+
+    def _open_scanner(self, initial_folder: Optional[str] = None) -> None:
+        dlg = ScannerDialog(self.db, initial_folder=initial_folder, auto_start=False, parent=self)
+        if dlg.exec_() and dlg.imported_count > 0:
+            self.reload_library()
+            self.show_toast(f"Đã nhập {dlg.imported_count} trò chơi mới!", "success")
+            if dlg.should_fetch_art:
+                QTimer.singleShot(300, self._fetch_missing_artwork)
+
+    def _quick_scan_folder(self) -> None:
+        folder = QFileDialog.getExistingDirectory(self, "Chọn thư mục chứa game")
+        if folder:
+            self._open_scanner(initial_folder=folder)
+
+    def _open_random_picker(self) -> None:
+        if not any(not g.is_hidden for g in self._games_cache):
+            self.show_toast("Chưa có game nào để quay ngẫu nhiên!", "info")
+            return
+        dlg = RandomPickerDialog(self._games_cache, self)
+        if dlg.exec_() and dlg.launch_game_id is not None:
+            self._launch_game(dlg.launch_game_id)
+
+    def _open_settings(self) -> None:
+        dlg = SettingsDialog(self.db, self)
+        dlg.library_changed.connect(self.reload_library)
+        dlg.theme_changed.connect(self.apply_theme)
+        dlg.exec_()
+        self._apply_filter_and_render()
+
+    # ---------- Drag & Drop ----------
+    def dragEnterEvent(self, event: QDragEnterEvent):
+        if event.mimeData().hasUrls():
+            event.acceptProposedAction()
+        else:
+            event.ignore()
+
+    def dropEvent(self, event: QDropEvent):
+        urls = event.mimeData().urls()
+        if not urls:
+            return
+        paths = [Path(u.toLocalFile()) for u in urls if u.isLocalFile()]
+        dirs = [p for p in paths if p.is_dir()]
+        files = [p for p in paths if p.is_file() and p.suffix.lower() in (".exe", ".lnk", ".url")]
+
+        # If dropped while on the Launchers Hub page, add as Launchers directly!
+        if self._filter.collection == "launchers" and files:
+            lnks = [f for f in files if f.suffix.lower() == ".lnk"]
+            lnk_map = resolve_lnk_batch(lnks) if lnks else {}
+            added_l = 0
+            for f in files:
+                exe_path = str(f)
+                args = ""
+                wdir = str(f.parent)
+                ltype = "exe"
+                if f.suffix.lower() == ".lnk":
+                    info = lnk_map.get(str(f))
+                    if info and info.get("target") and Path(info["target"]).is_file():
+                        exe_path = info["target"]
+                        args = info.get("arguments", "")
+                        wdir = info.get("working_dir") or str(Path(exe_path).parent)
+                    else:
+                        ltype = "lnk"
+                elif f.suffix.lower() == ".url":
+                    continue
+                if self.db.find_duplicate_launcher(exe_path, args, clean_game_title(f.stem)):
+                    continue
+                icon_out = extract_exe_icon(exe_path, ICONS_DIR) if ltype == "exe" else ""
+                self.db.add_launcher(
+                    GameLauncherApp(
+                        name=clean_game_title(f.stem),
+                        category="client",
+                        launch_type=ltype,
+                        executable_path=exe_path,
+                        launch_args=args,
+                        working_dir=wdir,
+                        icon_path=icon_out or "",
+                        accent_color=get_current_theme()["accent"],
+                        is_pinned=True,
+                    )
+                )
+                added_l += 1
+            if added_l > 0:
+                self.reload_library()
+                self.show_toast(f"Đã thêm {added_l} trình khởi chạy từ kéo thả!", "success")
+            else:
+                self.show_toast("Launcher này đã có sẵn trong danh sách.", "info")
+            return
+
+        added = 0
+        lnks = [f for f in files if f.suffix.lower() == ".lnk"]
+        lnk_map = resolve_lnk_batch(lnks) if lnks else {}
+
+        for f in files:
+            suf = f.suffix.lower()
+            title = clean_game_title(f.stem)
+            launch_type = "exe"
+            exe_path = str(f)
+            args = ""
+            inst_dir = str(f.parent)
+            platform = "pc"
+            ext_id = ""
+
+            if suf == ".url":
+                info = parse_url_shortcut(f)
+                if not info:
+                    continue
+                url = info["url"]
+                exe_path = url
+                launch_type = "uri"
+                inst_dir = ""
+                if "steam://" in url.lower():
+                    platform = "steam"
+                elif "epicgames" in url.lower():
+                    platform = "epic"
+                elif "uplay://" in url.lower():
+                    platform = "ubisoft"
+            elif suf == ".lnk":
+                info = lnk_map.get(str(f))
+                if info and info.get("target") and Path(info["target"]).is_file():
+                    exe_path = info["target"]
+                    args = info.get("arguments", "")
+                    inst_dir = info.get("working_dir") or str(Path(exe_path).parent)
+                else:
+                    launch_type = "lnk"
+
+            if self.db.find_duplicate(platform, ext_id, exe_path, inst_dir, args):
+                continue
+
+            icon_out = extract_exe_icon(exe_path, ICONS_DIR) if launch_type == "exe" else ""
+            g = Game(
+                title=title,
+                sort_title=title.lower(),
+                platform=platform,
+                external_id=ext_id,
+                launch_type=launch_type,
+                executable_path=exe_path,
+                launch_args=args,
+                working_dir=inst_dir,
+                install_dir=inst_dir,
+                icon_path=icon_out or "",
+            )
+            self.db.add_game(g)
+            added += 1
+
+        if added > 0:
+            self.reload_library()
+            self.show_toast(f"Đã thêm {added} trò chơi từ kéo thả!", "success")
+        elif files:
+            self.show_toast("Các trò chơi này đã có sẵn trong thư viện.", "info")
+
+        if dirs:
+            self._open_scanner(initial_folder=str(dirs[0]))
+
+    # ---------- Window Lifecycle ----------
+    def show_and_raise(self) -> None:
+        self.showNormal()
+        self.raise_()
+        self.activateWindow()
+
+    def _quit_app(self) -> None:
+        self._force_quit = True
+        if self._art_worker and self._art_worker.isRunning():
+            self._art_worker.requestInterruption()
+            self._art_worker.wait(500)
+        self.launcher.shutdown()
+        self.monitor.stop()
+        self.tray.hide()
+        self.db.close()
+        QApplication.quit()
+
+    def closeEvent(self, event):
+        if (
+            not self._force_quit
+            and self.db.get_setting("close_to_tray", True)
+            and self.tray._tray.isVisible()
+        ):
+            event.ignore()
+            self.hide()
+            self.tray.notify(
+                "Nexus Game Launcher",
+                "Đang chạy ngầm ở khay hệ thống. Nhấn đúp biểu tượng để mở lại.",
+            )
+            return
+        if self._art_worker and self._art_worker.isRunning():
+            self._art_worker.requestInterruption()
+            self._art_worker.wait(500)
+        self.launcher.shutdown()
+        self.monitor.stop()
+        self.tray.hide()
+        self.db.close()
+        event.accept()
