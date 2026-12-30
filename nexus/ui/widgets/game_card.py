@@ -22,6 +22,31 @@ from ...pixmap_cache import get_pixmap_cache
 from ...utils import format_elapsed_clock, format_playtime, normalize_search_text
 from ..theme import get_current_theme
 
+GAME_DRAG_MIME = "application/x-nexus-game-id"
+
+
+def make_game_drag_pixmap(title: str) -> QPixmap:
+    theme = get_current_theme()
+    text = (title or "Game").strip()
+    font = _make_px_font(12, bold=True)
+    fm = QFontMetrics(font)
+    label = fm.elidedText(text, Qt.ElideRight, 180)
+    w = min(230, fm.horizontalAdvance(label) + 34)
+    h = 34
+    pm = QPixmap(w, h)
+    pm.fill(Qt.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.Antialiasing, True)
+    rect = QRectF(1.5, 1.5, w - 3, h - 3)
+    p.setBrush(QColor(theme["sidebar"]))
+    p.setPen(QPen(QColor(theme["accent"]), 1.6))
+    p.drawRoundedRect(rect, 10, 10)
+    p.setFont(font)
+    p.setPen(QColor(theme["text_primary"]))
+    p.drawText(rect.adjusted(12, 0, -10, 0), Qt.AlignLeft | Qt.AlignVCenter, label)
+    p.end()
+    return pm
+
 _GRADIENT_PALETTES = [
     ("#1E3A6E", "#0C152B", "#38BDF8"),
     ("#46205E", "#140B21", "#C084FC"),
@@ -164,6 +189,7 @@ def paint_game_card_to_painter(
     elapsed_seconds: int = 0,
     cover_pm: Optional[QPixmap] = None,
     icon_pm: Optional[QPixmap] = None,
+    folder_colors: Optional[list[str]] = None,
 ) -> None:
     """Shared DPI-proof renderer used by both GameCard widget and VirtualGameGridView delegate."""
     theme = get_current_theme()
@@ -302,6 +328,19 @@ def paint_game_card_to_painter(
     painter.drawRoundedRect(badge_rect, 6, 6)
     painter.setPen(QColor(pinfo["color"]))
     painter.drawText(badge_rect, Qt.AlignCenter, badge_text)
+
+    # Custom folder color dots (up to 3, placed right after platform badge)
+    if folder_colors:
+        dot_x = badge_rect.right() + 6
+        dot_y = badge_rect.center().y() - 4.0
+        max_right = card_fav_rect(card_rect).left() - 10
+        for col_hex in folder_colors[:3]:
+            if dot_x + 8 > max_right:
+                break
+            painter.setBrush(QColor(col_hex or "#38BDF8"))
+            painter.setPen(QPen(QColor(9, 12, 22, 235), 1.4))
+            painter.drawEllipse(QRectF(dot_x, dot_y, 8.5, 8.5))
+            dot_x += 11.5
 
     # Running pill
     if running and not hovered:

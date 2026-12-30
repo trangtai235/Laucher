@@ -1,6 +1,7 @@
 import os
 import sys
 import tempfile
+from datetime import datetime, timedelta
 from pathlib import Path
 
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
@@ -86,6 +87,25 @@ def main():
     f_riot = db.add_folder(GameFolder(name="Riot & TFT", color="#F43F5E", description="Liên Minh, ĐTCL, VALORANT"))
     db.set_folder_games(f_gta.id, [1])
     db.set_folder_games(f_riot.id, [2, 3, 4, 5, 6])
+
+    # Seed realistic play sessions over the last 10 days for Stats dashboard screenshot
+    today = datetime.now()
+    sample_sessions = [
+        (1, 0, 5400),
+        (2, 0, 3200),
+        (6, 1, 6900),
+        (1, 2, 4200),
+        (4, 3, 3600),
+        (2, 5, 5100),
+        (6, 6, 4800),
+        (1, 8, 7800),
+        (4, 9, 2700),
+        (2, 11, 3900),
+    ]
+    for gid, days_ago, dur in sample_sessions:
+        st = (today - timedelta(days=days_ago)).replace(hour=20, minute=15, second=0)
+        en = st + timedelta(seconds=dur)
+        db.record_play_session(gid, st.isoformat(timespec="seconds"), en.isoformat(timespec="seconds"), dur)
 
     win = MainWindow(db, app_icon=app_icon)
     win.resize(1360, 820)
@@ -190,10 +210,28 @@ def main():
     fe_dlg.grab().save(str(OUT_DIR / "ui_v004_folder_editor.png"))
     fe_dlg.close()
 
+    # v0.0.5 Cards with folder dots + Stats dashboard + Quick Palette with folders
+    win._reset_filters()
+    win._close_detail_panel()
+    pump(app, 12)
+    win.grab().save(str(OUT_DIR / "ui_v005_cards_folder_dots.png"))
+
+    win._open_quick_palette()
+    win.quick_palette._set_scope("all")
+    win.quick_palette._search.setText("riot")
+    pump(app, 10)
+    win.quick_palette.grab().save(str(OUT_DIR / "ui_v005_palette_folders.png"))
+    win.quick_palette.hide()
+
+    win.sidebar.select_collection("stats")
+    win._on_sidebar_filter("collection", "stats")
+    pump(app, 14)
+    win.grab().save(str(OUT_DIR / "ui_v005_stats_dashboard.png"))
+
     win._force_quit = True
     win._cleanup_resources()
     tmp_data.cleanup()
-    print("Rendered v0.0.4 screenshots to:", OUT_DIR)
+    print("Rendered v0.0.5 screenshots to:", OUT_DIR)
 
 
 if __name__ == "__main__":

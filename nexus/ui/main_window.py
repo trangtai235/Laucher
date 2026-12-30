@@ -54,6 +54,7 @@ from .widgets.game_list_row import GameListRow
 from .widgets.launcher_dock import LauncherDock
 from .widgets.launchers_view import LaunchersView
 from .widgets.sidebar import Sidebar
+from .widgets.stats_view import StatsView
 from .widgets.topbar import TopBar
 from .widgets.virtual_game_grid import VirtualGameGridView
 
@@ -167,6 +168,7 @@ class MainWindow(QMainWindow):
         self._launcher_scan_worker: Optional[_LauncherScanWorker] = None
         self._update_check_worker: Optional[_UpdateCheckWorker] = None
         self._update_result: Optional[UpdateCheckResult] = None
+        self._stats_days = 14
 
         self._search_timer = QTimer(self)
         self._search_timer.setSingleShot(True)
@@ -207,6 +209,7 @@ class MainWindow(QMainWindow):
         self.quick_palette = QuickLaunchPalette()
         self.quick_palette.launch_game_requested.connect(self._launch_game)
         self.quick_palette.launch_launcher_requested.connect(self._open_launcher_app)
+        self.quick_palette.open_folder_requested.connect(self._open_folder_from_palette)
         self.quick_palette.open_main_requested.connect(self.show_and_raise)
 
         self.hotkey_mgr = GlobalHotkeyManager(self)
@@ -259,6 +262,8 @@ class MainWindow(QMainWindow):
         self.sidebar.manage_folders_clicked.connect(lambda: self._open_folder_manager())
         self.sidebar.edit_folder_requested.connect(self._open_edit_folder)
         self.sidebar.delete_folder_requested.connect(self._delete_folder)
+        self.sidebar.move_folder_requested.connect(self._move_folder)
+        self.sidebar.game_dropped_on_folder.connect(self._on_game_dropped_on_folder)
         main_row.addWidget(self.sidebar)
 
         # Center column
@@ -464,6 +469,13 @@ class MainWindow(QMainWindow):
         self.launchers_view.delete_requested.connect(self._delete_launcher)
         self._stack.addWidget(self.launchers_view)
 
+        # Page 4: Playtime Statistics & History Dashboard
+        self.stats_view = StatsView()
+        self.stats_view.launch_game_requested.connect(self._launch_game)
+        self.stats_view.delete_session_requested.connect(self._delete_play_session)
+        self.stats_view.range_changed.connect(self._on_stats_range_changed)
+        self._stack.addWidget(self.stats_view)
+
         center_col.addWidget(self._stack, 1)
         main_row.addWidget(center, 1)
 
@@ -518,7 +530,12 @@ class MainWindow(QMainWindow):
             self.show_toast(msg, "success" if ok else "error", 3600)
 
     def _open_quick_palette(self) -> None:
-        self.quick_palette.popup(self._games_cache, self._launchers_cache)
+        self.quick_palette.popup(
+            self._games_cache,
+            self._launchers_cache,
+            folders=self._folders_cache,
+            folder_games_map=self._folder_games_map,
+        )
 
     def _toggle_quick_palette(self) -> None:
         if self.quick_palette.isVisible():
@@ -541,6 +558,7 @@ class MainWindow(QMainWindow):
         self.launcher_dock.refresh_theme()
         self.launchers_view.refresh_theme()
         self.grid_view.refresh_theme()
+        self.stats_view.refresh_theme()
         self.quick_palette.refresh_theme()
         if self._selected_game_id is not None and self.detail_panel.isVisible():
             sel = self._get_game(self._selected_game_id)
@@ -610,8 +628,20 @@ class MainWindow(QMainWindow):
         self._folders_cache = self.db.list_folders()
         self._folder_games_map = self.db.get_all_game_folder_map()
         folder_counts = self.db.get_folder_counts(include_hidden=False)
+        folder_colors_map: dict[int, list[str]] = {}
+        game_folder_names: dict[int, list[str]] = {}
+        for f in self._folders_cache:
+            if f.id is None:
+                continue
+            for gid in self._folder_games_map.get(f.id, set()):
+                folder_colors_map.setdefault(gid, []).append(f.color or "#38BDF8")
+                game_folder_names.setdefault(gid, []).append(f.name)
+        self.grid_view.set_folder_colors_map(folder_colors_map)
+
         self._search_index = {
-            g.id: normalize_search_text(f"{g.title} {' '.join(g.tags)} {g.platform} {g.notes}")
+            g.id: normalize_search_text(
+                f"{g.title} {' '.join(g.tags)} {g.platform} {g.notes} {' '.join(game_folder_names.get(g.id, []))}"
+            )
             for g in self._games_cache if g.id is not None
         }
 
@@ -619,6 +649,7 @@ class MainWindow(QMainWindow):
         hidden = [g for g in self._games_cache if g.is_hidden]
         recent = [g for g in visible if g.last_played_at]
         favs = [g for g in visible if g.is_favorite]
+        played_cnt = sum(1 for g in visible if g.total_playtime_seconds > 0 or g.play_count > 0)
         running_ids = self.launcher.running_game_ids()
 
         self.sidebar.update_counts(
@@ -631,6 +662,7 @@ class MainWindow(QMainWindow):
             tag_counts=self.db.get_all_tags(),
             launcher_count=len(self._launchers_cache),
             folders=[(f, folder_counts.get(f.id, 0)) for f in self._folders_cache if f.id is not None],
+            stats_count=played_cnt,
         )
         self.tray.update_recent_games(self._games_cache)
         self.tray.update_launchers(self._launchers_cache)
@@ -695,6 +727,20 @@ class MainWindow(QMainWindow):
             self._folder_bar_widget.hide()
             self.detail_panel.hide()
             self._stack.setCurrentIndex(3)
+            return
+
+        if (
+            self._filter.collection == "stats"
+            and not self._filter.platform
+            and not self._filter.tag
+            and self._filter.folder_id is None
+        ):
+            self.launcher_dock.hide()
+            self._sub_bar_widget.hide()
+            self._folder_bar_widget.hide()
+            self.detail_panel.hide()
+            self._refresh_stats_view()
+            self._stack.setCurrentIndex(4)
             return
 
         self.launcher_dock.setVisible(show_dock)
@@ -917,7 +963,7 @@ class MainWindow(QMainWindow):
 
     def _flush_search_filter(self) -> None:
         self._filter.query = self._pending_query
-        if self._filter.collection == "launchers":
+        if self._filter.collection in ("launchers", "stats"):
             self._filter.collection = "all"
             self.sidebar.select_collection("all")
         self._apply_filter_and_render()
@@ -1085,6 +1131,67 @@ class MainWindow(QMainWindow):
         menu = QMenu(self)
         self._populate_folder_menu(menu, game_id)
         menu.exec_(QCursor.pos())
+
+    def _open_folder_from_palette(self, folder_id: int) -> None:
+        if self._get_folder(folder_id) is None:
+            return
+        self.show_and_raise()
+        self._filter.platform = None
+        self._filter.tag = None
+        self._filter.collection = "all"
+        self._filter.folder_id = folder_id
+        self.sidebar.select_folder(folder_id)
+        self._apply_filter_and_render()
+
+    def _move_folder(self, folder_id: int, delta: int) -> None:
+        ordered = [f.id for f in self._folders_cache if f.id is not None]
+        if folder_id not in ordered:
+            return
+        idx = ordered.index(folder_id)
+        new_idx = idx + delta
+        if not (0 <= new_idx < len(ordered)):
+            return
+        ordered[idx], ordered[new_idx] = ordered[new_idx], ordered[idx]
+        self.db.reorder_folders(ordered)
+        self.reload_library()
+
+    def _on_game_dropped_on_folder(self, game_id: int, folder_id: int) -> None:
+        game = self._get_game(game_id)
+        folder = self._get_folder(folder_id)
+        if not game or not folder:
+            return
+        if game_id in self._folder_games_map.get(folder_id, set()):
+            self.show_toast(f"'{game.title}' đã có sẵn trong '{folder.name}'", "info")
+            return
+        self.db.add_game_to_folder(game_id, folder_id)
+        self.reload_library()
+        self.show_toast(f"Đã kéo '{game.title}' vào thư mục '{folder.name}'!", "success")
+
+    # ---------- Playtime Statistics & History ----------
+    def _refresh_stats_view(self) -> None:
+        summary = self.db.get_playtime_summary()
+        daily = self.db.get_daily_playtime(self._stats_days)
+        top_games = self.db.get_top_games_by_playtime(limit=8)
+        breakdown = self.db.get_platform_playtime_breakdown()
+        history = self.db.get_recent_play_history(limit=40)
+        self.stats_view.set_data(summary, daily, top_games, breakdown, history, days=self._stats_days)
+
+    def _on_stats_range_changed(self, days: int) -> None:
+        self._stats_days = days
+        self._refresh_stats_view()
+
+    def _delete_play_session(self, session_id: int) -> None:
+        ans = QMessageBox.question(
+            self,
+            "Xóa phiên chơi",
+            "Xóa phiên chơi này khỏi lịch sử?\n(Thời lượng tương ứng sẽ được trừ khỏi tổng giờ chơi của game.)",
+            QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.No,
+        )
+        if ans == QMessageBox.Yes:
+            if self.db.delete_play_session(session_id):
+                self.reload_library()
+                self.show_toast("Đã xóa phiên chơi khỏi lịch sử.", "info")
 
     # ---------- Game Launchers Actions ----------
     def _open_launcher_app(self, launcher_id: int) -> None:

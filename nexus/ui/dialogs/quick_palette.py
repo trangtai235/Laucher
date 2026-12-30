@@ -17,7 +17,7 @@ from PyQt5.QtWidgets import (
 )
 
 from ...config import LAUNCHER_CATEGORIES, get_platform_info
-from ...models import Game, GameLauncherApp
+from ...models import Game, GameFolder, GameLauncherApp
 from ...pixmap_cache import get_pixmap_cache
 from ...utils import format_playtime, normalize_search_text
 from ..theme import get_current_theme
@@ -29,9 +29,23 @@ def filter_palette_items(
     query: str,
     scope: str = "all",
     limit: int = 12,
+    folders: Optional[list[GameFolder]] = None,
+    folder_games_map: Optional[dict[int, set[int]]] = None,
 ) -> list[tuple[str, object]]:
     q_norm = normalize_search_text(query)
     items: list[tuple[str, object]] = []
+    folder_list = list(folders or [])
+    fg_map = folder_games_map or {}
+
+    game_folder_names: dict[int, list[str]] = {}
+    if folder_list and fg_map:
+        fname_by_id = {f.id: f.name for f in folder_list if f.id is not None}
+        for fid, gids in fg_map.items():
+            fname = fname_by_id.get(fid)
+            if not fname:
+                continue
+            for gid in gids:
+                game_folder_names.setdefault(int(gid), []).append(fname)
 
     if scope in ("all", "games"):
         visible = [g for g in games if not g.is_hidden]
@@ -40,9 +54,19 @@ def filter_palette_items(
             if not q_norm:
                 items.append(("game", g))
             else:
-                blob = normalize_search_text(f"{g.title} {' '.join(g.tags)} {g.platform}")
+                fnames = " ".join(game_folder_names.get(g.id, [])) if g.id is not None else ""
+                blob = normalize_search_text(f"{g.title} {' '.join(g.tags)} {g.platform} {fnames}")
                 if q_norm in blob:
                     items.append(("game", g))
+
+    if scope in ("all", "folders") and folder_list:
+        for f in folder_list:
+            if not q_norm:
+                items.append(("folder", f))
+            else:
+                blob = normalize_search_text(f"{f.name} {f.description}")
+                if q_norm in blob:
+                    items.append(("folder", f))
 
     if scope in ("all", "launchers"):
         for l in launchers:
@@ -75,15 +99,35 @@ def _make_icon_pm(path: str, label: str, accent: str) -> QIcon:
     return QIcon(out)
 
 
+def _make_folder_dot_icon(color_hex: str) -> QIcon:
+    out = QPixmap(30, 30)
+    out.fill(Qt.transparent)
+    p = QPainter(out)
+    p.setRenderHint(QPainter.Antialiasing, True)
+    c = QColor(color_hex or "#38BDF8")
+    bg = QColor(c.red(), c.green(), c.blue(), 46)
+    p.setBrush(bg)
+    p.setPen(c)
+    p.drawRoundedRect(2, 2, 26, 26, 8, 8)
+    p.setBrush(c)
+    p.setPen(Qt.NoPen)
+    p.drawEllipse(10, 10, 10, 10)
+    p.end()
+    return QIcon(out)
+
+
 class QuickLaunchPalette(QDialog):
     launch_game_requested = pyqtSignal(int)
     launch_launcher_requested = pyqtSignal(int)
+    open_folder_requested = pyqtSignal(int)
     open_main_requested = pyqtSignal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self._games: list[Game] = []
         self._launchers: list[GameLauncherApp] = []
+        self._folders: list[GameFolder] = []
+        self._folder_games_map: dict[int, set[int]] = {}
         self._scope = "all"
         self._results: list[tuple[str, object]] = []
 
@@ -104,7 +148,7 @@ class QuickLaunchPalette(QDialog):
         top_row = QHBoxLayout()
         top_row.setSpacing(8)
         self._search = QLineEdit()
-        self._search.setPlaceholderText("Tìm nhanh game hoặc Launcher... (↑↓ chọn • Enter mở • Esc đóng)")
+        self._search.setPlaceholderText("Tìm nhanh game, thư mục hoặc Launcher... (↑↓ • Enter • Esc)")
         self._search.setFixedHeight(40)
         self._search.textChanged.connect(self._refresh_results)
         self._search.installEventFilter(self)
@@ -124,7 +168,7 @@ class QuickLaunchPalette(QDialog):
         self._scope_group = QButtonGroup(self)
         self._scope_group.setExclusive(True)
         self._scope_btns: dict[str, QPushButton] = {}
-        for skey, slbl in (("all", "Tất cả"), ("games", "Game"), ("launchers", "Launcher")):
+        for skey, slbl in (("all", "Tất cả"), ("games", "Game"), ("folders", "Thư mục"), ("launchers", "Launcher")):
             b = QPushButton(slbl)
             b.setObjectName("ChipButton")
             b.setCheckable(True)
@@ -168,13 +212,21 @@ class QuickLaunchPalette(QDialog):
         self._refresh_results()
 
     def _cycle_scope(self) -> None:
-        order = ("all", "games", "launchers")
+        order = ("all", "games", "folders", "launchers")
         idx = (order.index(self._scope) + 1) % len(order)
         self._set_scope(order[idx])
 
-    def popup(self, games: list[Game], launchers: list[GameLauncherApp]) -> None:
+    def popup(
+        self,
+        games: list[Game],
+        launchers: list[GameLauncherApp],
+        folders: Optional[list[GameFolder]] = None,
+        folder_games_map: Optional[dict[int, set[int]]] = None,
+    ) -> None:
         self._games = list(games)
         self._launchers = list(launchers)
+        self._folders = list(folders or [])
+        self._folder_games_map = dict(folder_games_map or {})
         self.refresh_theme()
         self._search.blockSignals(True)
         self._search.clear()
@@ -193,15 +245,22 @@ class QuickLaunchPalette(QDialog):
 
     def _refresh_results(self) -> None:
         self._results = filter_palette_items(
-            self._games, self._launchers, self._search.text(), self._scope, limit=14
+            self._games,
+            self._launchers,
+            self._search.text(),
+            self._scope,
+            limit=14,
+            folders=self._folders,
+            folder_games_map=self._folder_games_map,
         )
         self._list.clear()
         if not self._results:
-            empty = QListWidgetItem("Không tìm thấy game hoặc launcher phù hợp.")
+            empty = QListWidgetItem("Không tìm thấy game, thư mục hoặc launcher phù hợp.")
             empty.setFlags(Qt.NoItemFlags)
             self._list.addItem(empty)
             return
 
+        visible_ids = {g.id for g in self._games if not g.is_hidden and g.id is not None}
         for kind, obj in self._results:
             if kind == "game":
                 g: Game = obj  # type: ignore[assignment]
@@ -209,6 +268,12 @@ class QuickLaunchPalette(QDialog):
                 sub = f"{pinfo['label']}  •  {format_playtime(g.total_playtime_seconds)}"
                 icon = _make_icon_pm(g.cover_path or g.icon_path, g.title, pinfo["color"])
                 item = QListWidgetItem(icon, f"{g.title}    —    {sub}")
+            elif kind == "folder":
+                f: GameFolder = obj  # type: ignore[assignment]
+                cnt = len(self._folder_games_map.get(f.id, set()) & visible_ids) if f.id is not None else 0
+                sub = f"Thư mục  •  {cnt} trò chơi"
+                icon = _make_folder_dot_icon(f.color)
+                item = QListWidgetItem(icon, f"{f.name}    —    {sub}")
             else:
                 l: GameLauncherApp = obj  # type: ignore[assignment]
                 cat = LAUNCHER_CATEGORIES.get(l.category, "Launcher")
@@ -226,6 +291,8 @@ class QuickLaunchPalette(QDialog):
         self.hide()
         if kind == "game" and getattr(obj, "id", None) is not None:
             self.launch_game_requested.emit(obj.id)
+        elif kind == "folder" and getattr(obj, "id", None) is not None:
+            self.open_folder_requested.emit(obj.id)
         elif kind == "launcher" and getattr(obj, "id", None) is not None:
             self.launch_launcher_requested.emit(obj.id)
 

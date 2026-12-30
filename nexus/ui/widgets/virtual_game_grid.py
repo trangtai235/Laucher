@@ -2,6 +2,7 @@ from typing import Optional
 
 from PyQt5.QtCore import (
     QAbstractListModel,
+    QMimeData,
     QModelIndex,
     QPoint,
     QRectF,
@@ -10,16 +11,18 @@ from PyQt5.QtCore import (
     QTimer,
     pyqtSignal,
 )
-from PyQt5.QtGui import QCursor, QKeyEvent
-from PyQt5.QtWidgets import QAbstractItemView, QFrame, QListView, QStyledItemDelegate
+from PyQt5.QtGui import QCursor, QDrag, QKeyEvent
+from PyQt5.QtWidgets import QAbstractItemView, QApplication, QFrame, QListView, QStyledItemDelegate
 
 from ...config import CARD_SIZES
 from ...models import Game
 from ...pixmap_cache import get_pixmap_cache
 from .game_card import (
+    GAME_DRAG_MIME,
     card_fav_rect,
     card_hover_play_rect,
     card_quick_play_rect,
+    make_game_drag_pixmap,
     paint_game_card_to_painter,
     should_skip_generic_riot_icon,
 )
@@ -119,6 +122,7 @@ class GameCardDelegate(QStyledItemDelegate):
             elapsed_seconds=elapsed,
             cover_pm=cover_pm,
             icon_pm=icon_pm,
+            folder_colors=self._view.folder_colors_for(game.id),
         )
 
 
@@ -136,6 +140,9 @@ class VirtualGameGridView(QListView):
         self.selected_game_id: Optional[int] = None
         self.hovered_row: int = -1
         self._running: dict[int, int] = {}
+        self._folder_colors_map: dict[int, list[str]] = {}
+        self._drag_start_pos: Optional[QPoint] = None
+        self._drag_game_id: Optional[int] = None
 
         self.setFrameShape(QFrame.NoFrame)
         self.setViewMode(QListView.IconMode)
@@ -216,6 +223,15 @@ class VirtualGameGridView(QListView):
             return False, 0
         return True, self._running[game_id]
 
+    def set_folder_colors_map(self, mapping: dict[int, list[str]]) -> None:
+        self._folder_colors_map = {int(k): list(v) for k, v in (mapping or {}).items()}
+        self.viewport().update()
+
+    def folder_colors_for(self, game_id: Optional[int]) -> list[str]:
+        if game_id is None:
+            return []
+        return self._folder_colors_map.get(game_id, [])
+
     def update_game(self, game: Game) -> None:
         self._model.update_game(game)
 
@@ -226,6 +242,28 @@ class VirtualGameGridView(QListView):
         return self._model.rowCount()
 
     def mouseMoveEvent(self, event):
+        if (
+            self._drag_game_id is not None
+            and self._drag_start_pos is not None
+            and (event.buttons() & Qt.LeftButton)
+            and (event.pos() - self._drag_start_pos).manhattanLength() >= QApplication.startDragDistance()
+        ):
+            row = self._model.row_for_id(self._drag_game_id)
+            game = self._model.game_at(row) if row >= 0 else None
+            gid = self._drag_game_id
+            self._drag_game_id = None
+            self._drag_start_pos = None
+            if game is not None:
+                drag = QDrag(self)
+                mime = QMimeData()
+                mime.setData(GAME_DRAG_MIME, str(gid).encode("utf-8"))
+                drag.setMimeData(mime)
+                pm = make_game_drag_pixmap(game.title)
+                drag.setPixmap(pm)
+                drag.setHotSpot(QPoint(16, pm.height() // 2))
+                drag.exec_(Qt.CopyAction)
+                return
+
         idx = self.indexAt(event.pos())
         new_row = idx.row() if idx.isValid() and self._card_rect_for_index(idx).contains(event.pos()) else -1
         if new_row != self.hovered_row:
@@ -235,6 +273,11 @@ class VirtualGameGridView(QListView):
             )
             self.viewport().update()
         super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        self._drag_game_id = None
+        self._drag_start_pos = None
+        super().mouseReleaseEvent(event)
 
     def leaveEvent(self, event):
         if self.hovered_row != -1:
@@ -258,6 +301,8 @@ class VirtualGameGridView(QListView):
                     if idx.row() == self.hovered_row and card_hover_play_rect(crect).contains(event.pos()):
                         self.launch_requested.emit(game.id)
                         return
+                    self._drag_start_pos = event.pos()
+                    self._drag_game_id = game.id
                     self.selected_game_id = game.id
                     self.game_clicked.emit(game.id)
                     self.viewport().update()

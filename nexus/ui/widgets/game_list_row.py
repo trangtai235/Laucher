@@ -1,15 +1,15 @@
 from pathlib import Path
 from typing import Optional
 
-from PyQt5.QtCore import QPoint, Qt, pyqtSignal
-from PyQt5.QtGui import QColor, QCursor, QFont, QLinearGradient, QPainter, QPainterPath, QPixmap
-from PyQt5.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
+from PyQt5.QtCore import QMimeData, QPoint, Qt, pyqtSignal
+from PyQt5.QtGui import QColor, QCursor, QDrag, QFont, QLinearGradient, QPainter, QPainterPath, QPixmap
+from PyQt5.QtWidgets import QApplication, QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
 from ...config import get_platform_info
 from ...icon_extractor import load_safe_pixmap
 from ...models import Game
 from ...utils import format_elapsed_clock, format_playtime, format_relative_time
-from .game_card import _initials, deterministic_palette
+from .game_card import GAME_DRAG_MIME, _initials, deterministic_palette, make_game_drag_pixmap
 
 
 class _ThumbWidget(QWidget):
@@ -60,6 +60,7 @@ class GameListRow(QFrame):
         super().__init__(parent)
         self.game = game
         self._running = running
+        self._drag_start_pos: Optional[QPoint] = None
         self.setObjectName("GameListRow")
         self.setProperty("selected", "true" if selected else "false")
         self.setProperty("running", "true" if running else "false")
@@ -176,8 +177,32 @@ class GameListRow(QFrame):
 
     def mousePressEvent(self, event):
         if event.button() == Qt.LeftButton and self.game.id is not None:
+            self._drag_start_pos = event.pos()
             self.clicked.emit(self.game.id)
         super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if (
+            self._drag_start_pos is not None
+            and self.game.id is not None
+            and (event.buttons() & Qt.LeftButton)
+            and (event.pos() - self._drag_start_pos).manhattanLength() >= QApplication.startDragDistance()
+        ):
+            self._drag_start_pos = None
+            drag = QDrag(self)
+            mime = QMimeData()
+            mime.setData(GAME_DRAG_MIME, str(self.game.id).encode("utf-8"))
+            drag.setMimeData(mime)
+            pm = make_game_drag_pixmap(self.game.title)
+            drag.setPixmap(pm)
+            drag.setHotSpot(QPoint(16, pm.height() // 2))
+            drag.exec_(Qt.CopyAction)
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        self._drag_start_pos = None
+        super().mouseReleaseEvent(event)
 
     def mouseDoubleClickEvent(self, event):
         if event.button() == Qt.LeftButton and self.game.id is not None:

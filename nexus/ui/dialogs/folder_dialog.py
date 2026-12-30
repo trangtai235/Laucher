@@ -399,6 +399,22 @@ class FolderManagerDialog(QDialog):
         self._folder_list.currentItemChanged.connect(self._on_folder_selected)
         ll.addWidget(self._folder_list, 1)
 
+        ord_row = QHBoxLayout()
+        ord_row.setSpacing(6)
+        self._btn_move_up = QPushButton("▲ Lên")
+        self._btn_move_up.setObjectName("SecondaryButton")
+        self._btn_move_up.setCursor(Qt.PointingHandCursor)
+        self._btn_move_up.setStyleSheet("padding: 5px 8px; font-size: 12px;")
+        self._btn_move_up.clicked.connect(lambda: self._move_current_folder(-1))
+        self._btn_move_down = QPushButton("▼ Xuống")
+        self._btn_move_down.setObjectName("SecondaryButton")
+        self._btn_move_down.setCursor(Qt.PointingHandCursor)
+        self._btn_move_down.setStyleSheet("padding: 5px 8px; font-size: 12px;")
+        self._btn_move_down.clicked.connect(lambda: self._move_current_folder(1))
+        ord_row.addWidget(self._btn_move_up)
+        ord_row.addWidget(self._btn_move_down)
+        ll.addLayout(ord_row)
+
         self._btn_delete = QPushButton("Xóa thư mục")
         self._btn_delete.setObjectName("DangerButton")
         self._btn_delete.setCursor(Qt.PointingHandCursor)
@@ -516,6 +532,8 @@ class FolderManagerDialog(QDialog):
         self._loading_list = False
         has_any = len(self._folders) > 0
         self._btn_delete.setEnabled(has_any)
+        self._btn_move_up.setEnabled(len(self._folders) > 1)
+        self._btn_move_down.setEnabled(len(self._folders) > 1)
         self._empty_panel.setVisible(not has_any)
         self._editor_panel.setVisible(has_any)
 
@@ -523,8 +541,29 @@ class FolderManagerDialog(QDialog):
             row = target_row if target_row >= 0 else 0
             self._folder_list.setCurrentRow(row)
             self._load_folder_into_editor(self._folders[row])
+            self._sync_move_buttons()
         else:
             self._current_folder_id = None
+
+    def _sync_move_buttons(self) -> None:
+        row = self._folder_list.currentRow()
+        cnt = len(self._folders)
+        self._btn_move_up.setEnabled(cnt > 1 and row > 0)
+        self._btn_move_down.setEnabled(cnt > 1 and 0 <= row < cnt - 1)
+
+    def _move_current_folder(self, delta: int) -> None:
+        row = self._folder_list.currentRow()
+        if row < 0:
+            return
+        new_row = row + delta
+        if not (0 <= new_row < len(self._folders)):
+            return
+        ordered = list(self._folders)
+        ordered[row], ordered[new_row] = ordered[new_row], ordered[row]
+        ids = [f.id for f in ordered if f.id is not None]
+        self.db.reorder_folders(ids)
+        self.folders_changed.emit()
+        self._reload_folders(select_id=ordered[new_row].id)
 
     def _on_folder_selected(self, current: Optional[QListWidgetItem], previous: Optional[QListWidgetItem]) -> None:
         if self._loading_list or current is None:
@@ -533,6 +572,7 @@ class FolderManagerDialog(QDialog):
         folder = next((f for f in self._folders if f.id == fid), None)
         if folder is not None:
             self._load_folder_into_editor(folder)
+            self._sync_move_buttons()
 
     def _load_folder_into_editor(self, folder: GameFolder) -> None:
         self._current_folder_id = folder.id

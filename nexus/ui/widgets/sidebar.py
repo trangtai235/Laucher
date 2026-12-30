@@ -20,15 +20,29 @@ from ... import APP_VERSION
 from ...config import ASSETS_DIR, get_platform_info
 from ...models import GameFolder, SystemStats
 from ..theme import get_current_theme
+from .game_card import GAME_DRAG_MIME
 
 
 class _NavButton(QPushButton):
-    def __init__(self, label: str, count: int = 0, dot_color: Optional[str] = None, parent=None):
+    game_dropped = pyqtSignal(int)
+
+    def __init__(
+        self,
+        label: str,
+        count: int = 0,
+        dot_color: Optional[str] = None,
+        accept_game_drop: bool = False,
+        parent=None,
+    ):
         super().__init__(parent)
         self.setObjectName("NavItem")
         self.setCheckable(True)
         self.setCursor(Qt.PointingHandCursor)
         self.setFixedHeight(36)
+        self._accept_game_drop = accept_game_drop
+        self._drag_hover = False
+        if accept_game_drop:
+            self.setAcceptDrops(True)
 
         row = QHBoxLayout(self)
         row.setContentsMargins(12, 0, 10, 0)
@@ -53,6 +67,57 @@ class _NavButton(QPushButton):
         row.addWidget(self._count_lbl, 0, Qt.AlignVCenter)
         self.toggled.connect(self._sync_text_color)
         self._sync_text_color(False)
+
+    def _parse_dropped_game_id(self, event) -> Optional[int]:
+        md = event.mimeData()
+        if md is None or not md.hasFormat(GAME_DRAG_MIME):
+            return None
+        try:
+            raw = bytes(md.data(GAME_DRAG_MIME)).decode("utf-8").strip()
+            gid = int(raw)
+            return gid if gid > 0 else None
+        except Exception:
+            return None
+
+    def _set_drag_hover(self, active: bool) -> None:
+        if self._drag_hover == active:
+            return
+        self._drag_hover = active
+        if active:
+            theme = get_current_theme()
+            self.setStyleSheet(
+                f"QPushButton#NavItem {{ background-color: {theme['nav_active_bg']}; "
+                f"border: 1.5px dashed {theme['accent']}; border-radius: 9px; }}"
+            )
+        else:
+            self.setStyleSheet("")
+
+    def dragEnterEvent(self, event):
+        if self._accept_game_drop and self._parse_dropped_game_id(event) is not None:
+            event.acceptProposedAction()
+            self._set_drag_hover(True)
+            return
+        event.ignore()
+
+    def dragMoveEvent(self, event):
+        if self._accept_game_drop and self._parse_dropped_game_id(event) is not None:
+            event.acceptProposedAction()
+            return
+        event.ignore()
+
+    def dragLeaveEvent(self, event):
+        self._set_drag_hover(False)
+        super().dragLeaveEvent(event)
+
+    def dropEvent(self, event):
+        self._set_drag_hover(False)
+        if self._accept_game_drop:
+            gid = self._parse_dropped_game_id(event)
+            if gid is not None:
+                event.acceptProposedAction()
+                self.game_dropped.emit(gid)
+                return
+        event.ignore()
 
     def _sync_text_color(self, checked: bool) -> None:
         theme = get_current_theme()
@@ -84,6 +149,8 @@ class Sidebar(QWidget):
     manage_folders_clicked = pyqtSignal()
     edit_folder_requested = pyqtSignal(int)
     delete_folder_requested = pyqtSignal(int)
+    move_folder_requested = pyqtSignal(int, int)      # folder_id, delta (-1 up, +1 down)
+    game_dropped_on_folder = pyqtSignal(int, int)     # game_id, folder_id
 
     def __init__(self, parent: Optional[QWidget] = None):
         super().__init__(parent)
@@ -151,6 +218,7 @@ class Sidebar(QWidget):
         self._btn_running = self._make_btn("Đang chạy", "collection", "running", "#10B981")
         self._btn_hidden = self._make_btn("Game đã ẩn", "collection", "hidden", "#64748B")
         self._btn_launchers = self._make_btn("Trình khởi chạy", "collection", "launchers", "#A78BFA")
+        self._btn_stats = self._make_btn("Thống kê", "collection", "stats", "#34D399")
         self._btn_running.hide()
         self._btn_hidden.hide()
         self._btn_all.setChecked(True)
@@ -332,7 +400,7 @@ class Sidebar(QWidget):
             b.setChecked(b is clicked_btn)
         self.filter_changed.emit(kind, value)
 
-    def _show_folder_context_menu(self, folder_id: int, btn: QPushButton, pos) -> None:
+    def _show_folder_context_menu(self, folder_id: int, btn: QPushButton, pos, idx: int = 0, total: int = 1) -> None:
         menu = QMenu(self)
         a_games = QAction("Thêm / bớt trò chơi...", menu)
         a_games.triggered.connect(lambda: self.edit_folder_requested.emit(folder_id))
@@ -340,6 +408,16 @@ class Sidebar(QWidget):
         a_edit = QAction("Chỉnh sửa thư mục...", menu)
         a_edit.triggered.connect(lambda: self.edit_folder_requested.emit(folder_id))
         menu.addAction(a_edit)
+        if total > 1:
+            menu.addSeparator()
+            a_up = QAction("Đưa lên trên", menu)
+            a_up.setEnabled(idx > 0)
+            a_up.triggered.connect(lambda: self.move_folder_requested.emit(folder_id, -1))
+            menu.addAction(a_up)
+            a_down = QAction("Đưa xuống dưới", menu)
+            a_down.setEnabled(idx < total - 1)
+            a_down.triggered.connect(lambda: self.move_folder_requested.emit(folder_id, 1))
+            menu.addAction(a_down)
         menu.addSeparator()
         a_del = QAction("Xóa thư mục", menu)
         a_del.triggered.connect(lambda: self.delete_folder_requested.emit(folder_id))
@@ -367,6 +445,7 @@ class Sidebar(QWidget):
         tag_counts: list[tuple[str, int]],
         launcher_count: int = 0,
         folders: Optional[list[tuple[GameFolder, int]]] = None,
+        stats_count: int = 0,
     ) -> None:
         self._btn_all.set_count(total)
         self._btn_recent.set_count(recent)
@@ -376,6 +455,7 @@ class Sidebar(QWidget):
         self._btn_hidden.set_count(hidden)
         self._btn_hidden.setVisible(hidden > 0)
         self._btn_launchers.set_count(launcher_count)
+        self._btn_stats.set_count(stats_count)
 
         self._clear_layout(self._folder_layout)
         folder_items = list(folders or [])
@@ -391,18 +471,23 @@ class Sidebar(QWidget):
             empty_btn.clicked.connect(self.create_folder_clicked.emit)
             self._folder_layout.addWidget(empty_btn)
         else:
-            for folder, cnt in folder_items:
+            total_f = len(folder_items)
+            for idx, (folder, cnt) in enumerate(folder_items):
                 if folder.id is None:
                     continue
                 fid = folder.id
-                btn = _NavButton(folder.name, cnt, folder.color or "#38BDF8")
+                btn = _NavButton(folder.name, cnt, folder.color or "#38BDF8", accept_game_drop=True)
                 btn.setProperty("nav_kind", "folder")
                 btn.setProperty("nav_value", fid)
-                btn.setToolTip(folder.description or f"Thư mục: {folder.name} ({cnt} trò chơi) — chuột phải để sửa/xóa")
+                btn.setToolTip(
+                    (folder.description + "\n" if folder.description else "")
+                    + f"Thư mục: {folder.name} ({cnt} trò chơi) • Kéo thả game vào đây • Chuột phải để sửa/sắp xếp"
+                )
                 btn.clicked.connect(lambda checked=False, f_id=fid, b=btn: self._on_nav_clicked("folder", f_id, b))
+                btn.game_dropped.connect(lambda gid, f_id=fid: self.game_dropped_on_folder.emit(gid, f_id))
                 btn.setContextMenuPolicy(Qt.CustomContextMenu)
                 btn.customContextMenuRequested.connect(
-                    lambda pos, f_id=fid, b=btn: self._show_folder_context_menu(f_id, b, pos)
+                    lambda pos, f_id=fid, b=btn, i=idx, tf=total_f: self._show_folder_context_menu(f_id, b, pos, i, tf)
                 )
                 if self._active_key == ("folder", fid):
                     btn.setChecked(True)
@@ -516,6 +601,7 @@ class Sidebar(QWidget):
             "running": self._btn_running,
             "hidden": self._btn_hidden,
             "launchers": self._btn_launchers,
+            "stats": self._btn_stats,
         }
         target = mapping.get(collection, self._btn_all)
         for b in self._buttons:

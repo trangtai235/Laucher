@@ -1,4 +1,4 @@
-# Nexus Game Launcher (v0.0.4)
+# Nexus Game Launcher (v0.0.5)
 
 Trình quản lý & khởi chạy trò chơi tập trung cho laptop Windows — **siêu gọn nhẹ, cuộn mượt 500+ game**, 5 tông màu gaming đổi tức thì, tìm nhanh toàn cục kiểu Spotlight (`Alt+Space`), Game Mode tối ưu laptop, đồng bộ đám mây OneDrive/Google Drive, tự động quét game & launcher khác, và **tự động cập nhật theo GitHub Releases**.
 
@@ -38,7 +38,8 @@ pip install pyinstaller
 
 ## Tính năng nổi bật
 - **5 tông màu gaming đổi tức thì:** *Cyber Nebula*, *Obsidian Gold*, *ROG Crimson*, *Emerald Gaming*, *Nord Dịu Mắt*.
-- **Quản lý Thư mục game tùy chỉnh (v0.0.4):** Tạo, đổi tên, chọn màu nhận diện, mô tả, xóa thư mục (không làm mất game gốc) và thêm / bớt game nhanh từ **Sidebar (`THƯ MỤC → Quản lý / +`)**, **menu chuột phải trên thẻ game**, **Bảng chi tiết game (`+ Thư mục`)**, **hộp thoại Thêm/Sửa game**, hoặc kéo thả game trực tiếp vào thư mục đang mở; sao lưu & đồng bộ đầy đủ qua JSON v3 / Cloud Sync.
+- **Quản lý Thư mục game nâng cao (v0.0.4 → v0.0.5):** Tạo, đổi tên, chọn màu nhận diện, mô tả, **sắp xếp thứ tự thư mục (Lên / Xuống)**, **kéo thả game trực tiếp vào thư mục trên Sidebar**, **chấm màu thư mục ngay trên thẻ game**, xóa thư mục (không làm mất game gốc) và tìm kiếm theo tên thư mục ở cả ô tìm kiếm chính lẫn **`Alt+Space` Quick Palette** (có tab lọc **`Thư mục`** riêng); sao lưu & đồng bộ đầy đủ qua JSON v3 / Cloud Sync.
+- **Thống kê giờ chơi & Lịch sử chơi (v0.0.5):** Trang **Thống kê** ngay trên Sidebar hiển thị 4 thẻ KPI tổng quan, **biểu đồ cột giờ chơi theo ngày (7 / 14 / 30 ngày có tooltip)**, **Top game chơi nhiều nhất**, **phân bổ theo nền tảng** và **lịch sử phiên chơi gần đây** (hỗ trợ chơi lại & xóa phiên chơi lỗi).
 - **Tự động quét game trên Windows:** Steam (VDF/ACF, legacy & 2025 `librarycache`, bỏ qua `Spacewar` & redistributables), Epic Games, Riot Games (tên tiếng Việt chuẩn & icon riêng từng game), HoYoPlay, Xbox / MS Store (`MicrosoftGame.config`), GOG Galaxy, Ubisoft Connect, EA App, Battle.net, lối tắt Desktop/Start Menu và thư mục game tự chọn.
 - **Quản lý các Game Launcher khác:** Thanh **Trình khởi chạy nhanh** và trang riêng **Trình khởi chạy** hỗ trợ Steam, Epic, Riot Client, HoYoPlay, Xbox, GOG, Ubisoft, EA, Battle.net, Minecraft, Roblox, Garena, Wuthering Waves, Itch.io, Playnite, giả lập (BlueStacks, LDPlayer, NoxPlayer, RetroArch, PCSX2, PPSSPP, Dolphin, RPCS3), Discord và NVIDIA App.
 - **Hệ thống ảnh bìa bền vững & đa nguồn:** Đọc ảnh an toàn qua Pillow (PNG/JPG/WebP/ICO), ghi nguyên tử, khung banner ngang 16:9 không cắt logo, tự tìm ảnh cục bộ & UWP `AppxManifest.xml`, tải ảnh đa nguồn **Steam + Wikipedia + Apple App Store**.

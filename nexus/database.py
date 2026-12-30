@@ -1,5 +1,6 @@
 import json
 import sqlite3
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Any, Optional
 
@@ -759,6 +760,11 @@ class GameDatabase:
         folder.name = name
         if not folder.created_at:
             folder.created_at = now_iso()
+        if int(folder.sort_order or 0) == 0:
+            row_mx = self._conn.execute("SELECT COALESCE(MAX(sort_order), 0) AS mx FROM folders").fetchone()
+            mx = int(row_mx["mx"] or 0) if row_mx else 0
+            if mx > 0:
+                folder.sort_order = mx + 1
         with self._conn:
             cur = self._conn.execute(
                 """
@@ -808,6 +814,143 @@ class GameDatabase:
     def delete_folder(self, folder_id: int) -> None:
         with self._conn:
             self._conn.execute("DELETE FROM folders WHERE id=?", (folder_id,))
+
+    def reorder_folders(self, folder_ids: list[int]) -> None:
+        unique_ids = list(dict.fromkeys(int(fid) for fid in folder_ids if fid is not None))
+        with self._conn:
+            for idx, fid in enumerate(unique_ids):
+                self._conn.execute("UPDATE folders SET sort_order=? WHERE id=?", (idx, fid))
+
+    # ---------- Playtime Analytics & History ----------
+    def get_playtime_summary(self) -> dict[str, int]:
+        g_row = self._conn.execute(
+            """
+            SELECT
+                COUNT(*) AS total_games,
+                SUM(CASE WHEN total_playtime_seconds > 0 OR play_count > 0 THEN 1 ELSE 0 END) AS played_games,
+                COALESCE(SUM(total_playtime_seconds), 0) AS total_seconds,
+                COALESCE(SUM(play_count), 0) AS total_launches
+            FROM games
+            WHERE is_hidden = 0
+            """
+        ).fetchone()
+        s_row = self._conn.execute(
+            """
+            SELECT
+                COUNT(*) AS total_sessions,
+                COALESCE(AVG(duration_seconds), 0) AS avg_seconds,
+                COALESCE(MAX(duration_seconds), 0) AS max_seconds
+            FROM play_sessions
+            """
+        ).fetchone()
+        return {
+            "total_seconds": int(g_row["total_seconds"] or 0) if g_row else 0,
+            "total_sessions": int(s_row["total_sessions"] or 0) if s_row else 0,
+            "total_launches": int(g_row["total_launches"] or 0) if g_row else 0,
+            "played_games_count": int(g_row["played_games"] or 0) if g_row else 0,
+            "total_games_count": int(g_row["total_games"] or 0) if g_row else 0,
+            "avg_session_seconds": int(round(float(s_row["avg_seconds"] or 0))) if s_row else 0,
+            "longest_session_seconds": int(s_row["max_seconds"] or 0) if s_row else 0,
+        }
+
+    def get_daily_playtime(self, days: int = 14) -> list[tuple[str, int]]:
+        days = max(1, int(days))
+        today = date.today()
+        start_day = today - timedelta(days=days - 1)
+        start_iso = start_day.isoformat()
+        rows = self._conn.execute(
+            """
+            SELECT substr(started_at, 1, 10) AS day_key, COALESCE(SUM(duration_seconds), 0) AS total_sec
+            FROM play_sessions
+            WHERE substr(started_at, 1, 10) >= ?
+            GROUP BY day_key
+            ORDER BY day_key ASC
+            """,
+            (start_iso,),
+        ).fetchall()
+        by_day = {str(r["day_key"]): int(r["total_sec"] or 0) for r in rows}
+        out: list[tuple[str, int]] = []
+        for offset in range(days):
+            d_str = (start_day + timedelta(days=offset)).isoformat()
+            out.append((d_str, by_day.get(d_str, 0)))
+        return out
+
+    def get_top_games_by_playtime(self, limit: int = 8) -> list[Game]:
+        rows = self._conn.execute(
+            """
+            SELECT * FROM games
+            WHERE is_hidden = 0 AND (total_playtime_seconds > 0 OR play_count > 0)
+            ORDER BY total_playtime_seconds DESC, play_count DESC, title COLLATE NOCASE ASC
+            LIMIT ?
+            """,
+            (int(max(1, limit)),),
+        ).fetchall()
+        return [self._row_to_game(r) for r in rows]
+
+    def get_platform_playtime_breakdown(self) -> list[tuple[str, int, int]]:
+        rows = self._conn.execute(
+            """
+            SELECT platform, COALESCE(SUM(total_playtime_seconds), 0) AS total_sec, COUNT(*) AS game_cnt
+            FROM games
+            WHERE is_hidden = 0
+            GROUP BY platform
+            ORDER BY total_sec DESC, game_cnt DESC, platform ASC
+            """
+        ).fetchall()
+        return [(str(r["platform"] or "pc"), int(r["total_sec"] or 0), int(r["game_cnt"] or 0)) for r in rows]
+
+    def get_recent_play_history(self, limit: int = 40) -> list[dict[str, Any]]:
+        rows = self._conn.execute(
+            """
+            SELECT
+                s.id AS session_id,
+                s.game_id,
+                g.title,
+                g.platform,
+                s.started_at,
+                s.ended_at,
+                s.duration_seconds
+            FROM play_sessions s
+            JOIN games g ON g.id = s.game_id
+            ORDER BY s.started_at DESC, s.id DESC
+            LIMIT ?
+            """,
+            (int(max(1, limit)),),
+        ).fetchall()
+        return [
+            {
+                "session_id": int(r["session_id"]),
+                "game_id": int(r["game_id"]),
+                "title": str(r["title"] or ""),
+                "platform": str(r["platform"] or "pc"),
+                "started_at": str(r["started_at"] or ""),
+                "ended_at": str(r["ended_at"] or ""),
+                "duration_seconds": int(r["duration_seconds"] or 0),
+            }
+            for r in rows
+        ]
+
+    def delete_play_session(self, session_id: int) -> bool:
+        row = self._conn.execute(
+            "SELECT game_id, duration_seconds FROM play_sessions WHERE id=?", (session_id,)
+        ).fetchone()
+        if not row:
+            return False
+        gid = int(row["game_id"])
+        dur = max(0, int(row["duration_seconds"] or 0))
+        with self._conn:
+            self._conn.execute("DELETE FROM play_sessions WHERE id=?", (session_id,))
+            self._conn.execute(
+                """
+                UPDATE games SET
+                    total_playtime_seconds = MAX(0, total_playtime_seconds - ?),
+                    play_count = MAX(0, play_count - 1),
+                    updated_at = ?
+                WHERE id = ?
+                """,
+                (dur, now_iso(), gid),
+            )
+        return True
 
     def add_game_to_folder(self, game_id: int, folder_id: int) -> None:
         with self._conn:
