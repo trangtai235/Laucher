@@ -1,6 +1,9 @@
 import ctypes
 import sys
+import time
+from typing import Optional
 
+import psutil
 from PyQt5.QtCore import Qt
 from PyQt5.QtGui import QIcon
 from PyQt5.QtNetwork import QLocalServer, QLocalSocket
@@ -13,10 +16,46 @@ from nexus.ui.main_window import MainWindow
 from nexus.ui.theme import get_stylesheet
 from nexus.utils import ensure_app_icons
 
-SINGLE_INSTANCE_KEY = "NexusGameLauncher_LocalIPC_v0_0_2"
+SINGLE_INSTANCE_KEY = "NexusGameLauncher_LocalIPC"
+
+
+def _parse_wait_pid(argv: list[str]) -> Optional[int]:
+    for idx, arg in enumerate(argv):
+        if arg == "--wait-pid" and idx + 1 < len(argv):
+            try:
+                pid = int(argv[idx + 1])
+                return pid if pid > 0 else None
+            except ValueError:
+                return None
+        if arg.startswith("--wait-pid="):
+            try:
+                pid = int(arg.split("=", 1)[1])
+                return pid if pid > 0 else None
+            except ValueError:
+                return None
+    return None
+
+
+def _wait_for_pid_exit(pid: int, timeout_s: float = 10.0) -> None:
+    deadline = time.monotonic() + timeout_s
+    exited = False
+    while time.monotonic() < deadline:
+        try:
+            if not psutil.pid_exists(pid):
+                exited = True
+                break
+        except Exception:
+            break
+        time.sleep(0.1)
+    if exited:
+        time.sleep(0.15)
 
 
 def main() -> int:
+    wait_pid = _parse_wait_pid(sys.argv)
+    if wait_pid is not None:
+        _wait_for_pid_exit(wait_pid)
+
     # Proper Windows taskbar icon grouping
     try:
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(APP_USER_MODEL_ID)

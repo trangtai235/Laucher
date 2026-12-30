@@ -27,7 +27,7 @@ from PyQt5.QtWidgets import (
 
 from .. import APP_NAME, APP_VERSION
 from ..cloud_sync import CloudSyncManager
-from ..config import COVERS_DIR, HEROES_DIR, ICONS_DIR, get_platform_info
+from ..config import APP_ROOT, COVERS_DIR, HEROES_DIR, ICONS_DIR, IS_FROZEN, get_platform_info
 from ..database import GameDatabase
 from ..game_mode import GameModeController
 from ..hotkey import GlobalHotkeyManager
@@ -36,7 +36,7 @@ from ..launcher import GameLauncher
 from ..models import FilterState, Game, GameLauncherApp
 from ..monitor import SystemMonitor
 from ..pixmap_cache import get_pixmap_cache
-from ..updater import ReleaseInfo, check_latest_release, is_newer_version
+from ..updater import UpdateCheckResult, check_for_updates, relaunch_app
 from ..utils import (
     clean_game_title,
     normalize_search_text,
@@ -109,13 +109,11 @@ class _LauncherScanWorker(QThread):
 
 
 class _UpdateCheckWorker(QThread):
-    found_newer = pyqtSignal(object)  # ReleaseInfo
+    checked = pyqtSignal(object)  # UpdateCheckResult
 
     def run(self):
         try:
-            info = check_latest_release(timeout=6.0)
-            if info and is_newer_version(info.version, APP_VERSION):
-                self.found_newer.emit(info)
+            self.checked.emit(check_for_updates(APP_ROOT, IS_FROZEN, timeout=6.0))
         except Exception:
             pass
 
@@ -165,7 +163,7 @@ class MainWindow(QMainWindow):
         self._art_worker: Optional[_AutoArtWorker] = None
         self._launcher_scan_worker: Optional[_LauncherScanWorker] = None
         self._update_check_worker: Optional[_UpdateCheckWorker] = None
-        self._latest_release: Optional[ReleaseInfo] = None
+        self._update_result: Optional[UpdateCheckResult] = None
 
         self._search_timer = QTimer(self)
         self._search_timer.setSingleShot(True)
@@ -216,6 +214,7 @@ class MainWindow(QMainWindow):
         self.tray.show_requested.connect(self.show_and_raise)
         self.tray.palette_requested.connect(self._open_quick_palette)
         self.tray.scan_requested.connect(self._open_scanner)
+        self.tray.update_requested.connect(self._on_tray_update_requested)
         self.tray.launch_game_requested.connect(self._launch_game)
         self.tray.launch_launcher_requested.connect(self._open_launcher_app)
         self.tray.quit_requested.connect(self._quit_app)
@@ -252,6 +251,7 @@ class MainWindow(QMainWindow):
         self.sidebar = Sidebar()
         self.sidebar.filter_changed.connect(self._on_sidebar_filter)
         self.sidebar.settings_clicked.connect(self._open_settings)
+        self.sidebar.update_clicked.connect(lambda: self._open_update_dialog(force_check=True))
         main_row.addWidget(self.sidebar)
 
         # Center column
@@ -267,7 +267,7 @@ class MainWindow(QMainWindow):
         self.topbar.random_clicked.connect(self._open_random_picker)
         self.topbar.scan_clicked.connect(self._open_scanner)
         self.topbar.add_clicked.connect(self._open_add_game)
-        self.topbar.update_clicked.connect(self._open_update_dialog)
+        self.topbar.update_clicked.connect(lambda: self._open_update_dialog(force_check=False))
         center_col.addWidget(self.topbar)
 
         # Quick Launchers Dock
@@ -1216,11 +1216,11 @@ class MainWindow(QMainWindow):
     def _open_settings(self) -> None:
         from .dialogs.settings_dialog import SettingsDialog
 
-        dlg = SettingsDialog(self.db, parent=self)
+        dlg = SettingsDialog(self.db, update_result=self._update_result, parent=self)
         dlg.library_changed.connect(self.reload_library)
         dlg.theme_changed.connect(self.apply_theme)
         dlg.hotkey_changed.connect(lambda hk: self._apply_global_hotkey(hk, notify=True))
-        dlg.check_updates_requested.connect(self._open_update_dialog)
+        dlg.check_updates_requested.connect(lambda: self._open_update_dialog(force_check=True))
         dlg.open_palette_requested.connect(self._open_quick_palette)
         dlg.exec_()
         self._apply_filter_and_render()
@@ -1229,20 +1229,46 @@ class MainWindow(QMainWindow):
         if self._update_check_worker and self._update_check_worker.isRunning():
             return
         self._update_check_worker = _UpdateCheckWorker()
-        self._update_check_worker.found_newer.connect(self._on_update_found)
+        self._update_check_worker.checked.connect(lambda res: self._on_update_checked(res, notify=True))
         self._update_check_worker.start()
 
-    def _on_update_found(self, info: ReleaseInfo) -> None:
-        self._latest_release = info
-        self.topbar.show_update_available(info.version)
-        self.show_toast(f"Có bản cập nhật mới v{info.version} trên GitHub! Bấm nút 'Cập nhật' ở góc trên.", "info", 4500)
+    def _on_update_checked(self, result: UpdateCheckResult, notify: bool = True) -> None:
+        self._update_result = result
+        if result.has_update:
+            badge = result.badge_label
+            tip = f"Có bản cập nhật mới ({badge}) — bấm để cập nhật & khởi động lại ngay!"
+            self.sidebar.set_update_status(True, badge, tip)
+            self.topbar.show_update_available(badge, tip)
+            if notify:
+                msg = f"Có bản cập nhật mới ({badge})! Bấm nút 'Cập nhật' ở góc trên hoặc thanh bên."
+                self.show_toast(msg, "info", 4500)
+                if not self.isVisible():
+                    self.tray.notify("Nexus Game Launcher", msg)
+        else:
+            self.sidebar.set_update_status(False, f"v{APP_VERSION}")
+            if not result.error:
+                self.topbar.hide_update_available()
 
-    def _open_update_dialog(self) -> None:
+    def _on_tray_update_requested(self) -> None:
+        self.show_and_raise()
+        self._open_update_dialog(force_check=True)
+
+    def _open_update_dialog(self, force_check: bool = True) -> None:
         from .dialogs.update_dialog import UpdateDialog
 
-        dlg = UpdateDialog(release_info=self._latest_release, auto_check=(self._latest_release is None), parent=self)
-        dlg.restart_requested.connect(self._quit_app)
+        dlg = UpdateDialog(
+            check_result=self._update_result,
+            auto_check=(force_check or self._update_result is None),
+            parent=self,
+        )
+        dlg.check_completed.connect(lambda res: self._on_update_checked(res, notify=False))
+        dlg.restart_requested.connect(self._on_update_restart)
         dlg.exec_()
+
+    def _on_update_restart(self, need_relaunch: bool) -> None:
+        if need_relaunch:
+            relaunch_app(APP_ROOT, current_pid=os.getpid())
+        self._quit_app()
 
     # ---------- Drag & Drop ----------
     def dragEnterEvent(self, event: QDragEnterEvent):
@@ -1377,6 +1403,9 @@ class MainWindow(QMainWindow):
         if self._art_worker and self._art_worker.isRunning():
             self._art_worker.requestInterruption()
             self._art_worker.wait(500)
+        if self._update_check_worker and self._update_check_worker.isRunning():
+            self._update_check_worker.requestInterruption()
+            self._update_check_worker.wait(500)
         self._flush_cloud_sync()
         self.game_mode.on_all_games_stopped()
         self.hotkey_mgr.cleanup()

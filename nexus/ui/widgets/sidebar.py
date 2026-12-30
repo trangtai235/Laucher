@@ -14,6 +14,7 @@ from PyQt5.QtWidgets import (
     QWidget,
 )
 
+from ... import APP_VERSION
 from ...config import ASSETS_DIR, get_platform_info
 from ...models import SystemStats
 from ..theme import get_current_theme
@@ -76,6 +77,7 @@ class _NavButton(QPushButton):
 class Sidebar(QWidget):
     filter_changed = pyqtSignal(str, object)  # kind ('collection'|'platform'|'tag'), value
     settings_clicked = pyqtSignal()
+    update_clicked = pyqtSignal()
 
     def __init__(self, parent: Optional[QWidget] = None):
         super().__init__(parent)
@@ -83,6 +85,8 @@ class Sidebar(QWidget):
         self.setFixedWidth(222)
         self._buttons: list[_NavButton] = []
         self._active_key: tuple[str, str] = ("collection", "all")
+        self._has_update = False
+        self._upd_badge_text = f"v{APP_VERSION}"
 
         root = QVBoxLayout(self)
         root.setContentsMargins(12, 16, 12, 14)
@@ -174,6 +178,34 @@ class Sidebar(QWidget):
         settings_btn.setFixedHeight(36)
         settings_btn.clicked.connect(self.settings_clicked.emit)
         root.addWidget(settings_btn)
+
+        # Persistent in-app Update button
+        self._btn_update = QPushButton()
+        self._btn_update.setObjectName("NavItem")
+        self._btn_update.setCursor(Qt.PointingHandCursor)
+        self._btn_update.setFixedHeight(36)
+        self._btn_update.setToolTip(f"Phiên bản hiện tại v{APP_VERSION} — bấm để kiểm tra & cập nhật trực tiếp")
+        self._btn_update.clicked.connect(self.update_clicked.emit)
+
+        upd_row = QHBoxLayout(self._btn_update)
+        upd_row.setContentsMargins(12, 0, 10, 0)
+        upd_row.setSpacing(8)
+        self._upd_dot = QLabel()
+        self._upd_dot.setFixedSize(8, 8)
+        self._upd_dot.setAttribute(Qt.WA_TransparentForMouseEvents)
+        upd_row.addWidget(self._upd_dot)
+
+        self._upd_lbl = QLabel("Cập nhật")
+        self._upd_lbl.setAttribute(Qt.WA_TransparentForMouseEvents)
+        upd_row.addWidget(self._upd_lbl, 1)
+
+        self._upd_pill = QLabel(f"v{APP_VERSION}")
+        self._upd_pill.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self._upd_pill.setAlignment(Qt.AlignCenter)
+        self._upd_pill.setFixedHeight(20)
+        upd_row.addWidget(self._upd_pill, 0, Qt.AlignVCenter)
+        self._sync_update_style()
+        root.addWidget(self._btn_update)
 
         # Laptop Hardware Monitor card
         mon_card = QFrame()
@@ -340,9 +372,50 @@ class Sidebar(QWidget):
             bcolor = "#EF4444" if (stats.battery_percent <= 20 and not stats.battery_plugged) else "#34D399"
             self._batt_val.setStyleSheet(f"font-size: 11px; color: {bcolor}; font-weight: 700;")
 
+    def _sync_update_style(self) -> None:
+        theme = get_current_theme()
+        if self._has_update:
+            self._upd_dot.setStyleSheet("background-color: #10B981; border-radius: 4px;")
+            self._upd_lbl.setText("Có bản mới")
+            self._upd_lbl.setStyleSheet("background: transparent; color: #34D399; font-weight: 700;")
+            self._upd_pill.setText(self._upd_badge_text or "Mới")
+            self._upd_pill.setStyleSheet(
+                "background-color: #0D2D22; color: #34D399; border: 1px solid #10B981; "
+                "border-radius: 9px; font-size: 10px; font-weight: 700; padding: 0px 6px;"
+            )
+            self._btn_update.setStyleSheet(
+                "QPushButton#NavItem { background-color: rgba(16, 185, 129, 0.10); "
+                "border: 1px solid rgba(16, 185, 129, 0.35); border-radius: 9px; }"
+                "QPushButton#NavItem:hover { background-color: rgba(16, 185, 129, 0.18); }"
+            )
+        else:
+            self._upd_dot.setStyleSheet(f"background-color: {theme['text_muted']}; border-radius: 4px;")
+            self._upd_lbl.setText("Cập nhật")
+            self._upd_lbl.setStyleSheet(
+                f"background: transparent; color: {theme['text_secondary']}; font-weight: 500;"
+            )
+            self._upd_pill.setText(self._upd_badge_text or f"v{APP_VERSION}")
+            self._upd_pill.setStyleSheet(
+                f"background-color: {theme['card']}; color: {theme['text_muted']}; "
+                "border-radius: 9px; font-size: 10px; font-weight: 600; padding: 0px 6px;"
+            )
+            self._btn_update.setStyleSheet("")
+
+    def set_update_status(self, has_update: bool, badge_text: str = "", tooltip: str = "") -> None:
+        self._has_update = has_update
+        self._upd_badge_text = badge_text or f"v{APP_VERSION}"
+        if tooltip:
+            self._btn_update.setToolTip(tooltip)
+        elif has_update:
+            self._btn_update.setToolTip(f"Có bản cập nhật mới ({self._upd_badge_text}) — bấm để cập nhật ngay!")
+        else:
+            self._btn_update.setToolTip(f"Phiên bản hiện tại v{APP_VERSION} — bấm để kiểm tra cập nhật")
+        self._sync_update_style()
+
     def refresh_theme(self) -> None:
         for b in self._buttons:
             b.refresh_theme()
+        self._sync_update_style()
 
     def select_collection(self, collection: str) -> None:
         self._active_key = ("collection", collection)

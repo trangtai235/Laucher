@@ -5,6 +5,7 @@ from PyQt5.QtWidgets import (
     QHBoxLayout,
     QLineEdit,
     QPushButton,
+    QSizePolicy,
     QWidget,
 )
 
@@ -49,22 +50,29 @@ class TopBar(QWidget):
         self.setFixedHeight(62)
 
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(18, 12, 18, 12)
-        layout.setSpacing(8)
+        layout.setContentsMargins(14, 12, 14, 12)
+        layout.setSpacing(6)
 
         # Search input
         self.search_input = QLineEdit()
         self.search_input.setObjectName("SearchInput")
-        self.search_input.setPlaceholderText("Tìm nhanh tên game, thể loại... (Ctrl+K)")
+        self.search_input.setPlaceholderText("Tìm game... (Ctrl+K)")
         self.search_input.setClearButtonEnabled(True)
-        self.search_input.setMinimumWidth(160)
+        self.search_input.setMinimumWidth(118)
         self.search_input.textChanged.connect(self.search_changed.emit)
         layout.addWidget(self.search_input, 1)
+
+        compact_combo_css = (
+            "QComboBox { padding: 6px 6px 6px 8px; font-size: 12px; }"
+            "QComboBox::drop-down { width: 18px; }"
+        )
 
         # Theme picker with color swatches
         self.theme_combo = QComboBox()
         self.theme_combo.setToolTip("Đổi tông màu giao diện tức thì")
-        self.theme_combo.setMinimumWidth(168)
+        self.theme_combo.setMinimumWidth(128)
+        self.theme_combo.setMaximumWidth(144)
+        self.theme_combo.setStyleSheet(compact_combo_css)
         for tkey, tinfo in THEMES.items():
             short = tinfo["label"].split(" (")[0]
             self.theme_combo.addItem(_make_swatch_icon(tinfo["accent"], tinfo["accent2"]), short, tkey)
@@ -78,7 +86,9 @@ class TopBar(QWidget):
 
         # Sort combobox
         self.sort_combo = QComboBox()
-        self.sort_combo.setMinimumWidth(126)
+        self.sort_combo.setMinimumWidth(114)
+        self.sort_combo.setMaximumWidth(132)
+        self.sort_combo.setStyleSheet(compact_combo_css)
         for key, label in SORT_OPTIONS:
             self.sort_combo.addItem(label, key)
         idx = self.sort_combo.findData(sort_by)
@@ -89,9 +99,14 @@ class TopBar(QWidget):
         )
         layout.addWidget(self.sort_combo)
 
+        btn_compact_css = "padding: 6px 10px; font-size: 12px;"
+        btn_bold_css = "padding: 6px 10px; font-size: 12px; font-weight: 700; border-radius: 9px;"
+
         # Action buttons
         btn_random = QPushButton("Ngẫu nhiên")
         btn_random.setObjectName("SecondaryButton")
+        btn_random.setStyleSheet(btn_compact_css)
+        btn_random.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
         btn_random.setToolTip("Chọn ngẫu nhiên 1 game để chơi hôm nay (Ctrl+R)")
         btn_random.setCursor(Qt.PointingHandCursor)
         btn_random.clicked.connect(self.random_clicked.emit)
@@ -99,15 +114,18 @@ class TopBar(QWidget):
 
         btn_scan = QPushButton("Quét game")
         btn_scan.setObjectName("SecondaryButton")
+        btn_scan.setStyleSheet(btn_compact_css)
+        btn_scan.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
         btn_scan.setToolTip("Tự động tìm game đã cài trên laptop (F5)")
         btn_scan.setCursor(Qt.PointingHandCursor)
         btn_scan.clicked.connect(self.scan_clicked.emit)
         layout.addWidget(btn_scan)
 
-        # Hidden-by-default update pill (shown when a newer GitHub Release is detected)
+        # Hidden-by-default update pill (shown when a newer GitHub Release or commit is detected)
         self._btn_update = QPushButton("Có bản mới")
         self._btn_update.setObjectName("PlayButton")
-        self._btn_update.setStyleSheet("padding: 6px 12px; font-size: 12px; font-weight: 700; border-radius: 9px;")
+        self._btn_update.setStyleSheet(btn_bold_css)
+        self._btn_update.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
         self._btn_update.setCursor(Qt.PointingHandCursor)
         self._btn_update.clicked.connect(self.update_clicked.emit)
         self._btn_update.hide()
@@ -115,6 +133,8 @@ class TopBar(QWidget):
 
         btn_add = QPushButton("+ Thêm game")
         btn_add.setObjectName("AccentButton")
+        btn_add.setStyleSheet(btn_bold_css)
+        btn_add.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
         btn_add.setToolTip("Thêm game thủ công (Ctrl+N)")
         btn_add.setCursor(Qt.PointingHandCursor)
         btn_add.clicked.connect(self.add_clicked.emit)
@@ -131,9 +151,16 @@ class TopBar(QWidget):
             self.theme_combo.setCurrentIndex(idx)
             self.theme_combo.blockSignals(False)
 
-    def show_update_available(self, version: str) -> None:
-        self._btn_update.setText(f"Cập nhật v{version}")
-        self._btn_update.setToolTip(f"Phiên bản mới v{version} đã sẵn sàng trên GitHub Releases")
+    def show_update_available(self, label: str, tooltip: str = "") -> None:
+        raw = (label or "").strip()
+        if raw.startswith("+"):
+            self._btn_update.setText(f"Cập nhật ({raw})")
+            default_tip = f"Có bản cập nhật mới ({raw}) trên GitHub"
+        else:
+            clean = raw.lstrip("vV")
+            self._btn_update.setText(f"Cập nhật v{clean}")
+            default_tip = f"Phiên bản mới v{clean} đã sẵn sàng trên GitHub Releases"
+        self._btn_update.setToolTip(tooltip or default_tip)
         self._btn_update.show()
 
     def hide_update_available(self) -> None:

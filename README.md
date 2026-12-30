@@ -1,4 +1,4 @@
-# Nexus Game Launcher (v0.0.2)
+# Nexus Game Launcher (v0.0.3)
 
 Trình quản lý & khởi chạy trò chơi tập trung cho laptop Windows — **siêu gọn nhẹ, cuộn mượt 500+ game**, 5 tông màu gaming đổi tức thì, tìm nhanh toàn cục kiểu Spotlight (`Alt+Space`), Game Mode tối ưu laptop, đồng bộ đám mây OneDrive/Google Drive, tự động quét game & launcher khác, và **tự động cập nhật theo GitHub Releases**.
 
@@ -9,12 +9,18 @@ Tải trực tiếp tại trang **[GitHub Releases](https://github.com/trangtai2
 - **`SHA256SUMS.txt`** — Mã kiểm tra toàn vẹn file tải về.
 
 ## Tự động cập nhật & Phát hành Release mới
-- **Trong ứng dụng:** Khi có bản Release mới trên GitHub, thanh trên cùng sẽ tự động hiện nút xanh **`Cập nhật vX.Y.Z`** (hoặc bấm **Cài đặt → Kiểm tra cập nhật**):
-  - Bản cài `.exe`: Tự tải bộ cài, kiểm tra SHA256 và nâng cấp tại chỗ giữ nguyên toàn bộ thư viện game.
-  - Bản Portable `.zip`: Tự tải gói mới, kiểm tra SHA256, giữ nguyên `data/` & `portable.flag` rồi mở lại app.
-  - Bản chạy từ mã nguồn Git: Hỗ trợ nút **`Cập nhật mã nguồn (git pull)`** 1 chạm.
+- **Kiểm tra & cập nhật trực tiếp trên app:** Bạn có thể mở hộp thoại cập nhật từ bất kỳ đâu:
+  - Nút **`Cập nhật vX.Y.Z`** ngay dưới mục **Cài đặt** trên thanh bên trái (tự đổi sang xanh ngọc **`Có bản mới`** khi có cập nhật).
+  - Nút xanh **`Cập nhật vX.Y.Z`** (hoặc **`Cập nhật (+N mới)`**) trên thanh công cụ trên cùng.
+  - Mục **Cài đặt → Chung & Giao diện → Kiểm tra & Cập nhật**.
+  - Menu chuột phải ở **Khay hệ thống (System Tray) → Kiểm tra cập nhật**.
+- **Hỗ trợ cập nhật 1 chạm + tự khởi động lại ở mọi chế độ:**
+  - **Bản cài `.exe`:** Tự tải bộ cài, xác thực `SHA256SUMS.txt`, nâng cấp `/SILENT` giữ nguyên toàn bộ thư viện game rồi tự mở lại app.
+  - **Bản Portable `.zip`:** Tự tải gói mới, xác thực SHA256, giữ nguyên `data/` & `portable.flag`, thay thế file rồi tự mở lại app.
+  - **Mã nguồn Git:** Tự kiểm tra commit mới trên `origin/main` (hiển thị danh sách thay đổi), chạy `git pull --ff-only` và tự khởi động lại app.
+  - **Mã nguồn không có `.git`:** Tự tải `zipball` từ Release mới, giải nén đè (bảo toàn `data/` & `.git/`) và tự khởi động lại.
 - **Tự động phát hành khi push Git (GitHub Actions):**
-  - Mỗi khi bạn tăng `APP_VERSION` trong `nexus/__init__.py` và `git push origin main` — hoặc push tag `git tag v2.3.0 && git push origin v2.3.0` — workflow `.github/workflows/release.yml` sẽ tự chạy test, đóng gói **Setup `.exe` + Portable `.zip` + `SHA256SUMS.txt`** và đăng lên GitHub Releases tự động!
+  - Mỗi khi bạn tăng `APP_VERSION` trong `nexus/__init__.py` và `git push origin main` — hoặc push tag `git tag v0.0.4 && git push origin v0.0.4` — workflow `.github/workflows/release.yml` sẽ tự chạy test, đóng gói **Setup `.exe` + Portable `.zip` + `SHA256SUMS.txt`** và đăng lên GitHub Releases tự động!
 
 ## Chạy từ mã nguồn
 ```bash

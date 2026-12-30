@@ -85,9 +85,10 @@ class SettingsDialog(QDialog):
     check_updates_requested = pyqtSignal()
     open_palette_requested = pyqtSignal()
 
-    def __init__(self, db: GameDatabase, initial_tab: int = 0, parent=None):
+    def __init__(self, db: GameDatabase, initial_tab: int = 0, update_result=None, parent=None):
         super().__init__(parent)
         self.db = db
+        self._update_result = update_result
         self._art_worker: Optional[_BatchArtworkWorker] = None
         self._cloud_mgr = CloudSyncManager()
 
@@ -180,17 +181,33 @@ class SettingsDialog(QDialog):
         lay.addWidget(beh_card)
 
         sc_card, sl = self._card(f"LỐI TẮT & PHIÊN BẢN (v{APP_VERSION})")
-        sd = QLabel("Tạo biểu tượng ngoài Desktop hoặc kiểm tra bản Release mới nhất từ GitHub.")
+        upd_has_new = bool(self._update_result and getattr(self._update_result, "has_update", False))
+        if upd_has_new:
+            badge = getattr(self._update_result, "badge_label", "")
+            sd = QLabel(f"Có bản cập nhật mới ({badge}) sẵn sàng tải & tự khởi động lại.")
+            sd.setStyleSheet("font-size: 12px; color: #34D399; font-weight: 600;")
+        elif self._update_result and getattr(self._update_result, "checked_at", ""):
+            sd = QLabel(
+                f"Đã kiểm tra lúc {self._update_result.checked_at} — "
+                + (
+                    f"Lỗi: {self._update_result.error}"
+                    if getattr(self._update_result, "error", "")
+                    else "bạn đang dùng phiên bản mới nhất."
+                )
+            )
+            sd.setStyleSheet("font-size: 12px; color: #A8B3CF;")
+        else:
+            sd = QLabel("Tạo biểu tượng ngoài Desktop hoặc kiểm tra và cập nhật trực tiếp từ GitHub.")
+            sd.setStyleSheet("font-size: 12px; color: #A8B3CF;")
         sd.setWordWrap(True)
-        sd.setStyleSheet("font-size: 12px; color: #A8B3CF;")
         sl.addWidget(sd)
         btn_row = QHBoxLayout()
-        btn_check_upd = QPushButton("Kiểm tra cập nhật")
-        btn_check_upd.setObjectName("SecondaryButton")
+        btn_check_upd = QPushButton("Kiểm tra && Cập nhật")
+        btn_check_upd.setObjectName("PlayButton" if upd_has_new else "AccentButton")
         btn_check_upd.setCursor(Qt.PointingHandCursor)
         btn_check_upd.clicked.connect(self.check_updates_requested.emit)
         btn_shortcut = QPushButton("Tạo lối tắt Desktop")
-        btn_shortcut.setObjectName("AccentButton")
+        btn_shortcut.setObjectName("SecondaryButton")
         btn_shortcut.setCursor(Qt.PointingHandCursor)
         btn_shortcut.clicked.connect(self._create_shortcut)
         btn_row.addWidget(btn_check_upd)

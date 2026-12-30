@@ -22,12 +22,15 @@ from PIL import Image, ImageDraw
 from PyQt5.QtGui import QFontDatabase, QIcon
 from PyQt5.QtWidgets import QApplication
 
+from nexus import APP_VERSION
 from nexus.config import ASSETS_DIR, COVERS_DIR, ensure_directories
 from nexus.database import GameDatabase
 from nexus.models import Game, GameLauncherApp
 from nexus.ui.dialogs.settings_dialog import SettingsDialog
+from nexus.ui.dialogs.update_dialog import UpdateDialog
 from nexus.ui.main_window import MainWindow
 from nexus.ui.theme import get_stylesheet
+from nexus.updater import GitUpdateInfo, ReleaseInfo, UpdateCheckResult
 from nexus.utils import ensure_app_icons
 
 
@@ -107,10 +110,60 @@ def main():
     sd_cloud.grab().save(str(OUT_DIR / "ui_v002_settings_cloud.png"))
     sd_cloud.close()
 
+    sample_update = UpdateCheckResult(
+        current_version=APP_VERSION,
+        release=ReleaseInfo(
+            version="0.0.4",
+            tag_name="v0.0.4",
+            name="Nexus Game Launcher v0.0.4",
+            body=(
+                "Tính năng mới:\n"
+                "- Kiểm tra & cập nhật trực tiếp 1 chạm từ Sidebar, TopBar, Settings và System Tray\n"
+                "- Tự động khởi động lại sau khi cập nhật an toàn\n"
+                "- Hiển thị tốc độ tải MB/s và nút Hủy tải\n"
+            ),
+            html_url="https://github.com/trangtai235/Laucher/releases/tag/v0.0.4",
+            published_at="2026-12-30T08:00:00Z",
+            installer_url="https://example.com/NexusGameLauncher-Setup-v0.0.4.exe",
+            installer_name="NexusGameLauncher-Setup-v0.0.4.exe",
+            installer_size=39845888,
+            sha256sums_url="https://example.com/SHA256SUMS.txt",
+        ),
+        has_release_update=True,
+        git_info=GitUpdateInfo(
+            is_git=True,
+            branch="main",
+            local_sha="b4647f9",
+            remote_sha="e71c4a2",
+            behind_count=2,
+            commits=[
+                "e71c4a2 feat: direct in-app update checking and auto-relaunch",
+                "9f10bc4 fix: reliable silent installer restart on Windows",
+            ],
+        ),
+        checked_at="15:05:12 30/12/2026",
+    )
+
+    win._on_update_checked(sample_update, notify=False)
+    pump(app, 12)
+    win.grab().save(str(OUT_DIR / "ui_v003_main_update_badge.png"))
+
+    udlg = UpdateDialog(check_result=sample_update, auto_check=False, parent=win)
+    udlg.show()
+    pump(app, 12)
+    udlg.grab().save(str(OUT_DIR / "ui_v003_update_dialog.png"))
+    udlg.close()
+
+    sd_gen = SettingsDialog(db, initial_tab=0, update_result=sample_update, parent=win)
+    sd_gen.show()
+    pump(app, 10)
+    sd_gen.grab().save(str(OUT_DIR / "ui_v003_settings_general.png"))
+    sd_gen.close()
+
     win._force_quit = True
     win._cleanup_resources()
     tmp_data.cleanup()
-    print("Rendered v0.0.2 screenshots to:", OUT_DIR)
+    print("Rendered v0.0.3 screenshots to:", OUT_DIR)
 
 
 if __name__ == "__main__":
