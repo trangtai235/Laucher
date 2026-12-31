@@ -10,8 +10,6 @@ from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
-from PIL import Image, ImageDraw
-
 RUN_KEY_PATH = r"Software\Microsoft\Windows\CurrentVersion\Run"
 RUN_VALUE_NAME = "NexusGameLauncher"
 
@@ -195,6 +193,8 @@ def ensure_app_icons(assets_dir: Path) -> tuple[Path, Path]:
 
     if png_path.exists() and ico_path.exists():
         return png_path, ico_path
+
+    from PIL import Image, ImageDraw
 
     size = 512
     img = Image.new("RGBA", (size, size), (0, 0, 0, 0))

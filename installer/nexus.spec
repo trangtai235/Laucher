@@ -14,7 +14,6 @@ if ICON_PNG.is_file():
 hiddenimports = [
     "PyQt5.sip",
     "PyQt5.QtWinExtras",
-    "PyQt5.QtNetwork",
     "yaml",
     "psutil",
     "PIL._tkinter_finder",
@@ -55,6 +54,7 @@ excludes = [
     "PyQt5.QtWebEngineWidgets",
     "PyQt5.QtQuickWidgets",
     "PyQt5.QtMultimediaWidgets",
+    "PyQt5.QtNetwork",
     "PyQt5.QtXml",
     "unittest",
     "pydoc",

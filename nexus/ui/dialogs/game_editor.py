@@ -307,14 +307,18 @@ class GameEditorDialog(QDialog):
         form.addWidget(self._comp_list)
 
         comp_btns = QHBoxLayout()
+        btn_comp_scan = QPushButton("+ Quét App kèm")
+        btn_comp_scan.setToolTip("Tự động tìm MetaTFT, Blitz, Porofessor, U.GG, Overwolf, Discord trên máy")
+        btn_comp_scan.clicked.connect(lambda: self._add_companion_from_scan(btn_comp_scan))
         btn_comp_launcher = QPushButton("+ Từ Launcher")
         btn_comp_launcher.clicked.connect(lambda: self._add_companion_from_launcher(btn_comp_launcher))
-        btn_comp_exe = QPushButton("+ Chọn .exe...")
+        btn_comp_exe = QPushButton("+ .exe / .lnk...")
         btn_comp_exe.clicked.connect(self._add_companion_exe)
-        self.chk_comp_autoclose = QCheckBox("Tự đóng app kèm khi thoát game")
+        self.chk_comp_autoclose = QCheckBox("Tự đóng khi thoát game")
         self.chk_comp_autoclose.toggled.connect(self._toggle_selected_companion_autoclose)
         btn_comp_rem = QPushButton("− Xóa")
         btn_comp_rem.clicked.connect(self._remove_companion_app)
+        comp_btns.addWidget(btn_comp_scan)
         comp_btns.addWidget(btn_comp_launcher)
         comp_btns.addWidget(btn_comp_exe)
         comp_btns.addWidget(btn_comp_rem)
@@ -455,17 +459,46 @@ class GameEditorDialog(QDialog):
             menu.addAction(act)
         menu.exec_(anchor_btn.mapToGlobal(anchor_btn.rect().bottomLeft()))
 
+    def _add_companion_from_scan(self, anchor_btn: QPushButton) -> None:
+        from ...companion_apps import discover_installed_companions
+
+        found = discover_installed_companions(existing_launchers=self._available_launchers)
+        if not found:
+            QMessageBox.information(
+                self,
+                "Không tìm thấy App kèm quen thuộc",
+                "Không tự quét thấy MetaTFT / Blitz / Porofessor / Discord.\nBạn có thể bấm '+ .exe / .lnk...' để chọn thủ công!",
+            )
+            return
+        menu = QMenu(self)
+        for item in found:
+            safe_nm = str(item["name"]).replace("&", "&&")
+            act = QAction(safe_nm, menu)
+            act.triggered.connect(
+                lambda checked=False, nm=item["name"], p=item["path"], a=item.get("args", ""): self._append_companion(nm, p, a)
+            )
+            menu.addAction(act)
+        menu.exec_(anchor_btn.mapToGlobal(anchor_btn.rect().bottomLeft()))
+
     def _add_companion_exe(self) -> None:
+        from ...companion_apps import resolve_companion_file
+
         path, _ = QFileDialog.getOpenFileName(
-            self, "Chọn ứng dụng chạy kèm", "", "Ứng dụng (*.exe);;Tất cả tệp (*.*)"
+            self,
+            "Chọn ứng dụng chạy kèm (.exe hoặc lối tắt .lnk như MetaTFT)",
+            "",
+            "Ứng dụng & Lối tắt (*.exe *.lnk);;Tất cả tệp (*.*)",
         )
         if path:
-            p = Path(path)
-            self._append_companion(clean_game_title(p.stem), str(p), "")
+            resolved = resolve_companion_file(path)
+            if resolved:
+                self._append_companion(resolved["name"], resolved["path"], resolved.get("args", ""))
 
     def _append_companion(self, name: str, path: str, args: str) -> None:
-        norm = path.strip().lower()
-        if any(str(c.get("path", "")).strip().lower() == norm for c in self._companion_apps):
+        from ...companion_apps import companion_dedup_key
+
+        new_key = companion_dedup_key({"path": path, "args": args})
+        if any(companion_dedup_key(c) == new_key for c in self._companion_apps):
             return
         self._companion_apps.append(
             {"name": name, "path": path, "args": args, "auto_close": self.chk_comp_autoclose.isChecked()}

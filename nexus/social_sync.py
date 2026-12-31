@@ -1,6 +1,9 @@
+import secrets
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
+from io import BytesIO
+from pathlib import Path
 from typing import Any, Optional
 from urllib.parse import quote
 
@@ -12,7 +15,6 @@ from .models import now_iso
 from .supabase_sync import (
     AVATAR_BUCKET,
     SupabaseSyncClient,
-    _extract_error,
     _format_http_error,
     load_profile_from_db,
 )
@@ -42,6 +44,47 @@ class FriendProfile:
     current_game: str = ""
     last_seen_at: str = ""
     unread_count: int = 0
+    top_games: list[dict] = field(default_factory=list)
+    badges: list[str] = field(default_factory=list)
+
+
+@dataclass
+class SquadInfo:
+    id: int = 0
+    name: str = ""
+    invite_code: str = ""
+    owner_id: str = ""
+    pinned_note: str = ""
+    accent_color: str = "#38BDF8"
+    member_count: int = 0
+
+
+@dataclass
+class SquadMessage:
+    id: int = 0
+    squad_id: int = 0
+    sender_id: str = ""
+    sender_name: str = ""
+    body: str = ""
+    msg_type: str = "text"
+    meta: dict[str, Any] = field(default_factory=dict)
+    created_at: str = ""
+
+
+def prepare_chat_image_bytes(image_path: Path, max_dim: int = 720) -> bytes:
+    """Compress a chat image into a tiny <= 90 KB JPEG for Free-tier Storage."""
+    from PIL import Image
+
+    with Image.open(image_path) as im:
+        rgb = im.convert("RGB")
+        rgb.thumbnail((max_dim, max_dim), Image.Resampling.LANCZOS)
+        for q in (78, 66, 54, 42):
+            buf = BytesIO()
+            rgb.save(buf, format="JPEG", quality=q, optimize=True)
+            data = buf.getvalue()
+            if len(data) <= 95 * 1024:
+                return data
+        return data
 
 
 @dataclass
@@ -206,7 +249,12 @@ class SocialSyncClient:
         return True, "Đã cập nhật trạng thái!"
 
     def send_heartbeat(
-        self, db: GameDatabase, current_game: str = "", gamer_level: int = 1
+        self,
+        db: GameDatabase,
+        current_game: str = "",
+        gamer_level: int = 1,
+        top_games: Optional[list[dict]] = None,
+        badges: Optional[list[str]] = None,
     ) -> bool:
         """Update visible presence heartbeat. Performs ZERO HTTP calls in Invisible mode."""
         mode = str(db.get_setting("account_presence_mode", "online") or "online").strip().lower()
@@ -220,6 +268,16 @@ class SocialSyncClient:
         show_game = bool(db.get_setting("account_show_playing_game", True))
         game_title = (current_game or "").strip()[:120] if show_game else ""
         c_status = str(db.get_setting("account_custom_status", "") or "").strip()[:80]
+        body: dict[str, Any] = {
+            "visible_status": mode,
+            "custom_status": c_status,
+            "current_game": game_title,
+            "last_seen_at": now_iso(),
+        }
+        if top_games is not None:
+            body["top_games"] = list(top_games)[:5]
+        if badges is not None:
+            body["badges"] = [str(b) for b in badges[:10]]
         try:
             r = self.sb._http_call(
                 "patch",
@@ -228,12 +286,7 @@ class SocialSyncClient:
                     access_token=sess.access_token,
                     extra={"Prefer": "return=minimal"},
                 ),
-                json={
-                    "visible_status": mode,
-                    "custom_status": c_status,
-                    "current_game": game_title,
-                    "last_seen_at": now_iso(),
-                },
+                json=body,
                 timeout=min(self.sb.timeout, 8.0),
             )
             if gamer_level > 0:
@@ -523,6 +576,8 @@ class SocialSyncClient:
                             current_game=str(pinfo.get("current_game") or "") if eff != "offline" else "",
                             last_seen_at=lseen,
                             unread_count=snap.unread_by_sender.get(pid, 0),
+                            top_games=list(pinfo.get("top_games") or []) if isinstance(pinfo.get("top_games"), list) else [],
+                            badges=list(pinfo.get("badges") or []) if isinstance(pinfo.get("badges"), list) else [],
                         )
                     )
                 elif st == "pending":
@@ -628,7 +683,7 @@ class SocialSyncClient:
             return False, "Tin nhắn không được để trống.", None
         if len(clean) > MAX_MESSAGE_LENGTH:
             return False, f"Tin nhắn tối đa {MAX_MESSAGE_LENGTH} ký tự (gói Free).", None
-        mtype = msg_type if msg_type in ("text", "game_invite") else "text"
+        mtype = msg_type if msg_type in ("text", "game_invite", "image") else "text"
         ok, msg, sess = self.sb.ensure_valid_session(db)
         if not ok or sess is None:
             return False, msg, None
@@ -727,3 +782,326 @@ class SocialSyncClient:
             return r.status_code in (200, 204)
         except requests.RequestException:
             return False
+
+    # ---------- Chat Image Messages (<= 95 KB JPEG in private nexus-media) ----------
+    def send_image_message(
+        self, db: GameDatabase, peer_id: str, image_path: Path
+    ) -> tuple[bool, str, Optional[DirectMessage]]:
+        src = Path(image_path)
+        if not src.is_file():
+            return False, "Không tìm thấy tệp ảnh đã chọn.", None
+        ok, msg, sess = self.sb.ensure_valid_session(db)
+        if not ok or sess is None:
+            return False, msg, None
+        try:
+            jpg = prepare_chat_image_bytes(src, max_dim=720)
+        except Exception as exc:
+            return False, f"Không nén được ảnh chat: {exc}", None
+        remote_path = f"{sess.user_id}/chat/{int(time.time() * 1000)}.jpg"
+        try:
+            ru = self.sb._http_call(
+                "post",
+                f"{self.sb.url}/storage/v1/object/{AVATAR_BUCKET}/{remote_path}",
+                headers={
+                    "apikey": self.sb.publishable_key,
+                    "Authorization": f"Bearer {sess.access_token}",
+                    "Content-Type": "image/jpeg",
+                    "x-upsert": "true",
+                },
+                data=jpg,
+                timeout=max(self.sb.timeout, 15.0),
+            )
+            if ru.status_code not in (200, 201):
+                return False, _format_http_error(ru, "Tải ảnh chat thất bại"), None
+            return self.send_message(
+                db,
+                peer_id,
+                "[Ảnh chụp]",
+                msg_type="image",
+                meta={"image_path": remote_path, "size_kb": round(len(jpg) / 1024, 1)},
+            )
+        except requests.RequestException as exc:
+            return False, f"Lỗi mạng khi gửi ảnh: {exc}", None
+
+    def download_chat_image(self, db: GameDatabase, remote_path: str) -> str:
+        rpath = (remote_path or "").strip()
+        if not rpath:
+            return ""
+        cache_dir = AVATARS_DIR / "chat_cache"
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        local_name = rpath.replace("/", "_")
+        local_file = cache_dir / local_name
+        if local_file.is_file() and local_file.stat().st_size > 100:
+            return str(local_file)
+        ok, _, sess = self.sb.ensure_valid_session(db)
+        if not ok or sess is None:
+            return ""
+        try:
+            r = self.sb._http_call(
+                "get",
+                f"{self.sb.url}/storage/v1/object/authenticated/{AVATAR_BUCKET}/{rpath}",
+                headers={
+                    "apikey": self.sb.publishable_key,
+                    "Authorization": f"Bearer {sess.access_token}",
+                },
+                timeout=min(self.sb.timeout, 10.0),
+            )
+            if r.status_code == 200 and r.content:
+                local_file.write_bytes(r.content)
+                return str(local_file)
+        except requests.RequestException:
+            pass
+        return ""
+
+    # ---------- Squads (Group Chat, max 15 members) ----------
+    def create_squad(
+        self, db: GameDatabase, name: str, accent_color: str = "#38BDF8"
+    ) -> tuple[bool, str, Optional[SquadInfo]]:
+        clean = (name or "").strip()[:40]
+        if not clean:
+            return False, "Tên nhóm không được để trống.", None
+        ok, msg, sess = self.sb.ensure_valid_session(db)
+        if not ok or sess is None:
+            return False, msg, None
+        code = "SQ-" + secrets.token_hex(3).upper()
+        try:
+            r = self.sb._http_call(
+                "post",
+                f"{self.sb.url}/rest/v1/squads",
+                headers=self.sb._headers(
+                    access_token=sess.access_token,
+                    extra={"Prefer": "return=representation"},
+                ),
+                json={
+                    "name": clean,
+                    "invite_code": code,
+                    "owner_id": sess.user_id,
+                    "accent_color": accent_color or "#38BDF8",
+                },
+                timeout=self.sb.timeout,
+            )
+            if r.status_code not in (200, 201):
+                return False, _format_http_error(r, "Tạo nhóm thất bại"), None
+            rows = r.json() if r.text else []
+            if not (isinstance(rows, list) and rows and isinstance(rows[0], dict)):
+                return False, "Không nhận được thông tin nhóm.", None
+            sq_id = int(rows[0]["id"])
+            self.sb._http_call(
+                "post",
+                f"{self.sb.url}/rest/v1/squad_members",
+                headers=self.sb._headers(
+                    access_token=sess.access_token,
+                    extra={"Prefer": "return=minimal"},
+                ),
+                json={"squad_id": sq_id, "user_id": sess.user_id, "role": "owner"},
+                timeout=self.sb.timeout,
+            )
+            info = SquadInfo(
+                id=sq_id,
+                name=clean,
+                invite_code=str(rows[0].get("invite_code") or code),
+                owner_id=sess.user_id,
+                accent_color=accent_color or "#38BDF8",
+                member_count=1,
+            )
+            return True, f"Đã tạo nhóm '{clean}' (Mã mời: {info.invite_code})!", info
+        except requests.RequestException as exc:
+            return False, f"Lỗi mạng khi tạo nhóm: {exc}", None
+
+    def join_squad_by_code(self, db: GameDatabase, invite_code: str) -> tuple[bool, str, Optional[SquadInfo]]:
+        code = (invite_code or "").strip().upper()
+        if not code:
+            return False, "Vui lòng nhập mã mời nhóm (VD: SQ-A1B2C3).", None
+        ok, msg, sess = self.sb.ensure_valid_session(db)
+        if not ok or sess is None:
+            return False, msg, None
+        try:
+            rs = self.sb._http_call(
+                "get",
+                f"{self.sb.url}/rest/v1/squads?invite_code=eq.{quote(code, safe='')}&limit=1",
+                headers=self.sb._headers(access_token=sess.access_token),
+                timeout=self.sb.timeout,
+            )
+            if rs.status_code != 200:
+                return False, _format_http_error(rs, "Tìm nhóm thất bại"), None
+            rows = rs.json() if rs.text else []
+            if not (isinstance(rows, list) and rows and isinstance(rows[0], dict)):
+                return False, f"Không tìm thấy nhóm nào với mã '{code}'.", None
+            row = rows[0]
+            sq_id = int(row["id"])
+            rj = self.sb._http_call(
+                "post",
+                f"{self.sb.url}/rest/v1/squad_members",
+                headers=self.sb._headers(
+                    access_token=sess.access_token,
+                    extra={"Prefer": "return=minimal"},
+                ),
+                json={"squad_id": sq_id, "user_id": sess.user_id, "role": "member"},
+                timeout=self.sb.timeout,
+            )
+            if rj.status_code not in (200, 201, 204):
+                low = (rj.text or "").lower()
+                if "max 15" in low:
+                    return False, "Nhóm đã đủ tối đa 15 thành viên.", None
+                if rj.status_code == 409 or "duplicate" in low:
+                    return True, f"Bạn đã ở trong nhóm '{row.get('name', '')}'.", SquadInfo(id=sq_id, name=str(row.get("name") or ""), invite_code=code)
+                return False, _format_http_error(rj, "Vào nhóm thất bại"), None
+            return True, f"Đã tham gia nhóm '{row.get('name', '')}'!", SquadInfo(
+                id=sq_id,
+                name=str(row.get("name") or ""),
+                invite_code=code,
+                owner_id=str(row.get("owner_id") or ""),
+                pinned_note=str(row.get("pinned_note") or ""),
+                accent_color=str(row.get("accent_color") or "#38BDF8"),
+            )
+        except requests.RequestException as exc:
+            return False, f"Lỗi mạng khi tham gia nhóm: {exc}", None
+
+    def list_my_squads(self, db: GameDatabase) -> tuple[bool, str, list[SquadInfo]]:
+        ok, msg, sess = self.sb.ensure_valid_session(db)
+        if not ok or sess is None:
+            return False, msg, []
+        try:
+            rm = self.sb._http_call(
+                "get",
+                f"{self.sb.url}/rest/v1/squad_members?user_id=eq.{sess.user_id}&select=squad_id",
+                headers=self.sb._headers(access_token=sess.access_token),
+                timeout=self.sb.timeout,
+            )
+            if rm.status_code != 200:
+                return False, _format_http_error(rm, "Tải danh sách nhóm thất bại"), []
+            mrows = rm.json() if rm.text else []
+            sids = [int(r["squad_id"]) for r in mrows if isinstance(r, dict) and r.get("squad_id")]
+            if not sids:
+                return True, "", []
+            in_expr = ",".join(str(i) for i in sids[:40])
+            rs = self.sb._http_call(
+                "get",
+                f"{self.sb.url}/rest/v1/squads?id=in.({in_expr})&order=updated_at.desc",
+                headers=self.sb._headers(access_token=sess.access_token),
+                timeout=self.sb.timeout,
+            )
+            if rs.status_code != 200:
+                return False, _format_http_error(rs, "Tải thông tin nhóm thất bại"), []
+            rows = rs.json() if rs.text else []
+            out = [
+                SquadInfo(
+                    id=int(r["id"]),
+                    name=str(r.get("name") or ""),
+                    invite_code=str(r.get("invite_code") or ""),
+                    owner_id=str(r.get("owner_id") or ""),
+                    pinned_note=str(r.get("pinned_note") or ""),
+                    accent_color=str(r.get("accent_color") or "#38BDF8"),
+                )
+                for r in (rows if isinstance(rows, list) else [])
+                if isinstance(r, dict)
+            ]
+            return True, "", out
+        except requests.RequestException as exc:
+            return False, f"Lỗi mạng khi tải nhóm: {exc}", []
+
+    def leave_squad(self, db: GameDatabase, squad_id: int) -> tuple[bool, str]:
+        ok, msg, sess = self.sb.ensure_valid_session(db)
+        if not ok or sess is None:
+            return False, msg
+        try:
+            r = self.sb._http_call(
+                "delete",
+                f"{self.sb.url}/rest/v1/squad_members?squad_id=eq.{int(squad_id)}&user_id=eq.{sess.user_id}",
+                headers=self.sb._headers(access_token=sess.access_token),
+                timeout=self.sb.timeout,
+            )
+            if r.status_code in (200, 204):
+                return True, "Đã rời nhóm."
+            return False, _format_http_error(r, "Không rời được nhóm")
+        except requests.RequestException as exc:
+            return False, f"Lỗi mạng: {exc}"
+
+    def fetch_squad_messages(
+        self, db: GameDatabase, squad_id: int, limit: int = 50
+    ) -> tuple[bool, str, list[SquadMessage]]:
+        ok, msg, sess = self.sb.ensure_valid_session(db)
+        if not ok or sess is None:
+            return False, msg, []
+        try:
+            r = self.sb._http_call(
+                "get",
+                f"{self.sb.url}/rest/v1/squad_messages?squad_id=eq.{int(squad_id)}&order=id.desc&limit={max(1, min(80, int(limit)))}",
+                headers=self.sb._headers(access_token=sess.access_token),
+                timeout=self.sb.timeout,
+            )
+            if r.status_code != 200:
+                return False, _format_http_error(r, "Tải tin nhóm thất bại"), []
+            raw = r.json() if r.text else []
+            rows = [x for x in raw if isinstance(x, dict)] if isinstance(raw, list) else []
+            sender_ids = list({str(x.get("sender_id") or "") for x in rows if x.get("sender_id")})
+            names: dict[str, str] = {}
+            if sender_ids:
+                in_expr = ",".join(f'"{s}"' for s in sender_ids[:50])
+                rd = self.sb._http_call(
+                    "get",
+                    f"{self.sb.url}/rest/v1/social_directory?user_id=in.({in_expr})&select=user_id,display_name",
+                    headers=self.sb._headers(access_token=sess.access_token),
+                    timeout=min(self.sb.timeout, 8.0),
+                )
+                if rd.status_code == 200 and rd.text:
+                    for d in rd.json() if isinstance(rd.json(), list) else []:
+                        if isinstance(d, dict) and d.get("user_id"):
+                            names[str(d["user_id"])] = str(d.get("display_name") or "Thành viên")
+            out = [
+                SquadMessage(
+                    id=int(x.get("id") or 0),
+                    squad_id=int(x.get("squad_id") or squad_id),
+                    sender_id=str(x.get("sender_id") or ""),
+                    sender_name=names.get(str(x.get("sender_id") or ""), "Thành viên"),
+                    body=str(x.get("body") or ""),
+                    msg_type=str(x.get("msg_type") or "text"),
+                    meta=dict(x.get("meta")) if isinstance(x.get("meta"), dict) else {},
+                    created_at=str(x.get("created_at") or ""),
+                )
+                for x in rows
+            ]
+            out.reverse()
+            return True, "", out
+        except requests.RequestException as exc:
+            return False, f"Lỗi mạng khi tải tin nhóm: {exc}", []
+
+    def send_squad_message(
+        self, db: GameDatabase, squad_id: int, body: str
+    ) -> tuple[bool, str, Optional[SquadMessage]]:
+        clean = (body or "").strip()
+        if not clean:
+            return False, "Tin nhắn trống.", None
+        if len(clean) > MAX_MESSAGE_LENGTH:
+            return False, f"Tin nhắn tối đa {MAX_MESSAGE_LENGTH} ký tự.", None
+        ok, msg, sess = self.sb.ensure_valid_session(db)
+        if not ok or sess is None:
+            return False, msg, None
+        try:
+            r = self.sb._http_call(
+                "post",
+                f"{self.sb.url}/rest/v1/squad_messages",
+                headers=self.sb._headers(
+                    access_token=sess.access_token,
+                    extra={"Prefer": "return=representation"},
+                ),
+                json={"squad_id": int(squad_id), "sender_id": sess.user_id, "body": clean, "msg_type": "text"},
+                timeout=self.sb.timeout,
+            )
+            if r.status_code not in (200, 201):
+                return False, _format_http_error(r, "Gửi tin nhóm thất bại"), None
+            rows = r.json() if r.text else []
+            sm = None
+            if isinstance(rows, list) and rows and isinstance(rows[0], dict):
+                row = rows[0]
+                sm = SquadMessage(
+                    id=int(row.get("id") or 0),
+                    squad_id=int(squad_id),
+                    sender_id=sess.user_id,
+                    sender_name=str(db.get_setting("account_display_name", "") or "Bạn"),
+                    body=clean,
+                    created_at=str(row.get("created_at") or now_iso()),
+                )
+            return True, "", sm
+        except requests.RequestException as exc:
+            return False, f"Lỗi mạng: {exc}", None

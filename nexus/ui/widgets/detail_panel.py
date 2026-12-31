@@ -142,6 +142,8 @@ class DetailPanel(QWidget):
     artwork_file_dropped = pyqtSignal(int, str) # game_id, local image path
     locate_exe_requested = pyqtSignal(int)      # game_id (missing exe on this PC)
     scan_missing_requested = pyqtSignal()
+    companion_add_requested = pyqtSignal(int)   # game_id
+    companion_removed = pyqtSignal(int, int)    # game_id, index
 
     _DROP_IMG_EXTS = (".jpg", ".jpeg", ".png", ".webp", ".bmp")
 
@@ -238,6 +240,27 @@ class DetailPanel(QWidget):
         self._profile_lbl.setStyleSheet("font-size: 11px; color: #38BDF8; font-weight: 600;")
         self._profile_lbl.hide()
         inner.addWidget(self._profile_lbl)
+
+        # Quick companion apps strip (e.g. MetaTFT with TFT!)
+        self._comp_hdr = QHBoxLayout()
+        self._comp_hdr.setSpacing(6)
+        c_lbl = QLabel("App chạy kèm")
+        c_lbl.setStyleSheet("font-size: 11px; color: #94A3B8; font-weight: 600;")
+        self._comp_hdr.addWidget(c_lbl)
+        self._comp_hdr.addStretch()
+        self._btn_add_comp = QPushButton("+ App kèm")
+        self._btn_add_comp.setObjectName("GhostButton")
+        self._btn_add_comp.setCursor(Qt.PointingHandCursor)
+        self._btn_add_comp.setStyleSheet("font-size: 11px; color: #38BDF8; padding: 1px 6px;")
+        self._btn_add_comp.clicked.connect(
+            lambda: self._game and self._game.id and self.companion_add_requested.emit(self._game.id)
+        )
+        self._comp_hdr.addWidget(self._btn_add_comp)
+        inner.addLayout(self._comp_hdr)
+
+        self._comp_chips_wrap = QWidget()
+        self._comp_chips_lay = FlowLayout(self._comp_chips_wrap, margin=0, h_spacing=5, v_spacing=4)
+        inner.addWidget(self._comp_chips_wrap)
 
         # Missing executable banner (for games synced from another PC)
         self._missing_box = QFrame()
@@ -545,10 +568,6 @@ class DetailPanel(QWidget):
 
     def _update_profile_lbl(self, game: Game) -> None:
         parts: list[str] = []
-        if game.companion_apps:
-            names = [str(a.get("name") or Path(a.get("path", "")).stem) for a in game.companion_apps[:2]]
-            extra = f" +{len(game.companion_apps) - 2}" if len(game.companion_apps) > 2 else ""
-            parts.append(f"Chạy kèm {', '.join(names)}{extra}")
         if (game.cpu_priority or "normal") != "normal":
             prio_txt = "High" if game.cpu_priority == "high" else "Above Normal"
             parts.append(f"CPU {prio_txt}")
@@ -557,6 +576,31 @@ class DetailPanel(QWidget):
             self._profile_lbl.show()
         else:
             self._profile_lbl.hide()
+
+        self._comp_chips_lay.clear_widgets()
+        apps = list(game.companion_apps or [])
+        if not apps:
+            none_lbl = QLabel("Chưa gắn (VD: MetaTFT)")
+            none_lbl.setStyleSheet("font-size: 10px; color: #475569;")
+            self._comp_chips_lay.addWidget(none_lbl)
+        else:
+            for idx, item in enumerate(apps):
+                if not isinstance(item, dict):
+                    continue
+                nm = str(item.get("name") or Path(str(item.get("path") or "")).stem or "App").replace("&", "&&")
+                chip = QPushButton(f"● {nm} ×")
+                chip.setCursor(Qt.PointingHandCursor)
+                chip.setToolTip(f"Bấm để gỡ '{nm}' khỏi danh sách chạy kèm khi mở game")
+                chip.setStyleSheet(
+                    "QPushButton { background-color: rgba(56,189,248,0.14); border: 1px solid rgba(56,189,248,0.45); "
+                    "border-radius: 9px; color: #38BDF8; font-size: 10px; font-weight: 700; padding: 2px 8px; }"
+                    "QPushButton:hover { border-color: #EF4444; color: #FCA5A5; }"
+                )
+                chip.clicked.connect(
+                    lambda checked=False, i=idx: self._game and self._game.id and self.companion_removed.emit(self._game.id, i)
+                )
+                self._comp_chips_lay.addWidget(chip)
+        self._comp_chips_wrap.updateGeometry()
 
     def _show_status_menu(self) -> None:
         if not self._game or self._game.id is None:

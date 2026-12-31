@@ -72,9 +72,17 @@ class _SpotlightCover(QWidget):
 
 
 class RandomPickerDialog(QDialog):
-    def __init__(self, games: list[Game], parent=None):
+    def __init__(
+        self,
+        games: list[Game],
+        parent=None,
+        avg_session_by_game: Optional[dict[int, int]] = None,
+        online_friend_games: Optional[set[str]] = None,
+    ):
         super().__init__(parent)
         self._all_games = [g for g in games if not g.is_hidden]
+        self._avg_session = dict(avg_session_by_game or {})
+        self._online_friend_games = {str(t).strip().lower() for t in (online_friend_games or set()) if str(t).strip()}
         self._chosen: Optional[Game] = None
         self.launch_game_id: Optional[int] = None
         self._spin_left = 0
@@ -99,6 +107,9 @@ class RandomPickerDialog(QDialog):
         self._scope_combo.addItem("Tất cả trò chơi", "all")
         self._scope_combo.addItem("Chỉ game Yêu thích (★)", "fav")
         self._scope_combo.addItem("Game chưa chơi bao giờ", "unplayed")
+        self._scope_combo.addItem("Chỉ có ~20 phút (phiên ngắn)", "quick_20")
+        self._scope_combo.addItem("Cày dài 1–2 tiếng", "long_session")
+        self._scope_combo.addItem("Chơi cùng bạn đang Online", "with_friends")
         layout.addWidget(self._scope_combo)
 
         cov_row = QHBoxLayout()
@@ -148,6 +159,24 @@ class RandomPickerDialog(QDialog):
             return [g for g in self._all_games if g.is_favorite]
         if mode == "unplayed":
             return [g for g in self._all_games if g.play_count == 0]
+        if mode == "quick_20":
+            return [
+                g for g in self._all_games
+                if (g.id in self._avg_session and 0 < self._avg_session[g.id] <= 1800)
+                or any(t.lower() in ("indie", "moba", "thể thao", "fps") for t in (g.tags or []))
+            ] or list(self._all_games)
+        if mode == "long_session":
+            return [
+                g for g in self._all_games
+                if (g.id in self._avg_session and self._avg_session[g.id] >= 2400)
+                or any(t.lower() in ("rpg", "thế giới mở", "chiến thuật", "mô phỏng") for t in (g.tags or []))
+            ] or list(self._all_games)
+        if mode == "with_friends":
+            if self._online_friend_games:
+                matched = [g for g in self._all_games if g.title.strip().lower() in self._online_friend_games]
+                if matched:
+                    return matched
+            return [g for g in self._all_games if any(t.lower() in ("co-op", "moba", "fps") for t in (g.tags or []))]
         return list(self._all_games)
 
     def _start_spin(self) -> None:

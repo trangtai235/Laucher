@@ -12,6 +12,8 @@ class TrayController(QObject):
     palette_requested = pyqtSignal()
     scan_requested = pyqtSignal()
     friends_requested = pyqtSignal()
+    console_requested = pyqtSignal()
+    screenshot_requested = pyqtSignal()
     update_requested = pyqtSignal()
     launch_game_requested = pyqtSignal(int)
     launch_launcher_requested = pyqtSignal(int)
@@ -44,6 +46,14 @@ class TrayController(QObject):
         act_friends = QAction("Bạn bè && Chat", self._menu)
         act_friends.triggered.connect(self.friends_requested.emit)
         self._menu.addAction(act_friends)
+
+        act_console = QAction("Chế độ Console (F10)", self._menu)
+        act_console.triggered.connect(self.console_requested.emit)
+        self._menu.addAction(act_console)
+
+        act_ss = QAction("Chụp ảnh màn hình nhanh", self._menu)
+        act_ss.triggered.connect(self.screenshot_requested.emit)
+        self._menu.addAction(act_ss)
 
         act_upd = QAction("Kiểm tra cập nhật", self._menu)
         act_upd.triggered.connect(self.update_requested.emit)

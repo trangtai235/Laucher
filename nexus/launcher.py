@@ -10,8 +10,10 @@ from typing import Optional
 import psutil
 from PyQt5.QtCore import QObject, QTimer, pyqtSignal
 
+from .companion_apps import is_overwolf_subapp_args
 from .database import GameDatabase
 from .models import Game
+from .telemetry import SessionTelemetrySampler
 
 _GENERIC_DIR_NAMES = {
     "windows",
@@ -104,14 +106,22 @@ def _launch_companion_apps(companion_apps: list[dict]) -> list[tuple[int, bool]]
         raw_path = str(item.get("path") or "").strip()
         if not raw_path:
             continue
-        p = Path(raw_path)
-        if not p.is_file():
-            continue
+        raw_args = str(item.get("args") or "").strip()
+        low = raw_path.lower()
         try:
-            if _is_exe_running(str(p)):
+            if low.startswith(("http://", "https://", "steam://", "overwolf://", "discord://")):
+                os.startfile(raw_path)
+                continue
+            p = Path(raw_path)
+            if not p.is_file():
+                continue
+            if p.suffix.lower() == ".lnk":
+                os.startfile(str(p))
+                continue
+            # Do NOT skip Overwolf sub-apps (e.g. MetaTFT) just because OverwolfLauncher.exe is running
+            if not is_overwolf_subapp_args(raw_args) and _is_exe_running(str(p)):
                 continue
             cmd = [str(p)]
-            raw_args = str(item.get("args") or "").strip()
             if raw_args:
                 try:
                     cmd.extend(shlex.split(raw_args, posix=False))
@@ -141,6 +151,7 @@ class _TrackedSession:
     cpu_priority: str = "normal"
     priority_applied_pids: set[int] = field(default_factory=set)
     companion_pids: list[tuple[int, bool]] = field(default_factory=list)
+    sampler: Optional[SessionTelemetrySampler] = None
 
 
 class GameLauncher(QObject):
@@ -148,6 +159,7 @@ class GameLauncher(QObject):
     game_stopped = pyqtSignal(int, int)      # game_id, duration_seconds
     playtime_tick = pyqtSignal(int, int)     # game_id, elapsed_seconds
     launch_failed = pyqtSignal(int, str)     # game_id, error_message
+    session_telemetry_ready = pyqtSignal(int, dict)  # game_id, telemetry summary
 
     def __init__(self, db: GameDatabase, parent: Optional[QObject] = None):
         super().__init__(parent)
@@ -245,6 +257,7 @@ class GameLauncher(QObject):
             cpu_priority=game.cpu_priority or "normal",
             priority_applied_pids=applied_prio,
             companion_pids=companion_pids,
+            sampler=SessionTelemetrySampler(sample_interval_s=8.0),
         )
         if not self._timer.isActive():
             self._timer.start()
@@ -283,6 +296,24 @@ class GameLauncher(QObject):
             self.db.record_play_session(sess.game_id, sess.started_at_iso, ended_iso, duration)
         except Exception:
             pass
+        if sess.sampler is not None and duration >= 15:
+            try:
+                tel = sess.sampler.finalize()
+                if tel.get("samples", 0) > 0:
+                    self.db.record_session_telemetry(
+                        sess.game_id,
+                        sess.started_at_iso,
+                        duration,
+                        avg_cpu=tel["avg_cpu"],
+                        peak_cpu=tel["peak_cpu"],
+                        peak_ram_pct=tel["peak_ram_pct"],
+                        battery_start=tel["battery_start"],
+                        battery_end=tel["battery_end"],
+                        battery_drain=tel["battery_drain"],
+                    )
+                    self.session_telemetry_ready.emit(sess.game_id, tel)
+            except Exception:
+                pass
         self.game_stopped.emit(sess.game_id, duration)
 
     def _poll_sessions(self) -> None:
@@ -314,6 +345,8 @@ class GameLauncher(QObject):
                 sess.exit_misses = 0
                 if sess.cpu_priority != "normal":
                     _apply_cpu_priority(alive_pids, sess.cpu_priority, sess.priority_applied_pids)
+                if sess.sampler is not None:
+                    sess.sampler.maybe_sample(now)
                 self.playtime_tick.emit(gid, elapsed)
             else:
                 if not sess.detected_any:

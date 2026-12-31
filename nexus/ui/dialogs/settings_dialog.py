@@ -28,7 +28,7 @@ from ...cloud_sync import CloudSyncManager, detect_cloud_folders
 from ...config import APP_ROOT, ASSETS_DIR, COVERS_DIR, HEROES_DIR
 from ...database import GameDatabase
 from ...game_mode import get_process_memory_mb, trim_process_memory
-from ...hotkey import HOTKEY_PRESETS
+from ...hotkey import HOTKEY_PRESETS, SCREENSHOT_HOTKEY_PRESETS
 from ...icon_extractor import is_valid_image_file
 from ...pixmap_cache import get_pixmap_cache
 from ...supabase_sync import load_profile_from_db, load_session_from_db
@@ -190,6 +190,10 @@ class SettingsDialog(QDialog):
         self.chk_social_notif.setChecked(bool(self.db.get_setting("social_notifications_enabled", True)))
         bl.addWidget(self.chk_social_notif)
 
+        self.chk_free_radar = QCheckBox("Hiển thị Radar Game miễn phí hàng tuần từ Epic Games Store")
+        self.chk_free_radar.setChecked(bool(self.db.get_setting("free_games_radar_enabled", True)))
+        bl.addWidget(self.chk_free_radar)
+
         theme_row = QHBoxLayout()
         tlbl = QLabel("Tông màu giao diện:")
         self.theme_combo = QComboBox()
@@ -292,6 +296,10 @@ class SettingsDialog(QDialog):
         self.chk_trim_tray.setChecked(bool(self.db.get_setting("trim_ram_on_tray", True)))
         ll.addWidget(self.chk_trim_tray)
 
+        self.chk_play_hibernate = QCheckBox("Đóng băng toàn bộ UI khi đang chơi game để nhường 100% RAM/CPU")
+        self.chk_play_hibernate.setChecked(bool(self.db.get_setting("auto_hibernate_while_playing", True)))
+        ll.addWidget(self.chk_play_hibernate)
+
         self.chk_pause_mon = QCheckBox("Tắt theo dõi CPU/RAM/Pin liên tục để tiết kiệm tối đa CPU nền")
         self.chk_pause_mon.setChecked(bool(self.db.get_setting("pause_hardware_monitor", False)))
         ll.addWidget(self.chk_pause_mon)
@@ -335,6 +343,18 @@ class SettingsDialog(QDialog):
         btn_test_pal.clicked.connect(self.open_palette_requested.emit)
         hk_row.addWidget(btn_test_pal)
         hl.addLayout(hk_row)
+
+        ss_row = QHBoxLayout()
+        ss_row.addWidget(QLabel("Phím chụp ảnh màn hình nhanh:"))
+        self.ss_hotkey_combo = QComboBox()
+        for key, (label, _, _) in SCREENSHOT_HOTKEY_PRESETS.items():
+            self.ss_hotkey_combo.addItem(label, key)
+        cur_ss = str(self.db.get_setting("screenshot_hotkey", "alt+shift+s"))
+        sidx = self.ss_hotkey_combo.findData(cur_ss)
+        if sidx >= 0:
+            self.ss_hotkey_combo.setCurrentIndex(sidx)
+        ss_row.addWidget(self.ss_hotkey_combo, 1)
+        hl.addLayout(ss_row)
         lay.addWidget(hk_card)
 
         gm_card, gl = self._card("CHẾ ĐỘ GAME MODE CHO LAPTOP")
@@ -714,6 +734,7 @@ class SettingsDialog(QDialog):
         self.db.set_setting("show_continue_banner", self.chk_continue_banner.isChecked())
         self.db.set_setting("discord_rpc_enabled", self.chk_discord_rpc.isChecked())
         self.db.set_setting("social_notifications_enabled", self.chk_social_notif.isChecked())
+        self.db.set_setting("free_games_radar_enabled", self.chk_free_radar.isChecked())
 
         chosen_theme = str(self.theme_combo.currentData())
         self.db.set_setting("theme_name", chosen_theme)
@@ -724,9 +745,11 @@ class SettingsDialog(QDialog):
         self.db.set_setting("global_hotkey", chosen_hk)
         if chosen_hk != old_hk:
             self.hotkey_changed.emit(chosen_hk)
+        self.db.set_setting("screenshot_hotkey", str(self.ss_hotkey_combo.currentData()))
 
         self.db.set_setting("low_ram_mode", self.chk_low_ram.isChecked())
         self.db.set_setting("trim_ram_on_tray", self.chk_trim_tray.isChecked())
+        self.db.set_setting("auto_hibernate_while_playing", self.chk_play_hibernate.isChecked())
         self.db.set_setting("pause_hardware_monitor", self.chk_pause_mon.isChecked())
         self.db.set_setting("auto_fetch_art_on_startup", self.chk_auto_art_start.isChecked())
         self.db.set_setting("game_mode_trim_ram", self.chk_gm_trim.isChecked())

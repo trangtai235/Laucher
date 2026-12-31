@@ -30,6 +30,7 @@ COVERS_DIR = DATA_DIR / "covers"
 HEROES_DIR = DATA_DIR / "heroes"
 ICONS_DIR = DATA_DIR / "icons"
 AVATARS_DIR = DATA_DIR / "avatars"
+SCREENSHOTS_DIR = DATA_DIR / "screenshots"
 ASSETS_DIR = DATA_DIR / "assets"
 LOGS_DIR = DATA_DIR / "logs"
 
@@ -241,6 +242,12 @@ DEFAULT_SETTINGS = {
     "show_launcher_dock": True,
     "auto_check_updates": True,
     "global_hotkey": "alt+space",
+    "screenshot_hotkey": "alt+shift+s",
+    "free_games_radar_enabled": True,
+    "epic_free_cache": {},
+    "auto_hibernate_while_playing": True,
+    "ac_refresh_rate_hz": 0,
+    "battery_refresh_rate_hz": 0,
     "game_mode_power_boost": False,
     "game_mode_on_battery": False,
     "game_mode_trim_ram": True,
@@ -301,7 +308,7 @@ CARD_SIZES = {
 
 
 def ensure_directories() -> None:
-    for d in (DATA_DIR, COVERS_DIR, HEROES_DIR, ICONS_DIR, AVATARS_DIR, ASSETS_DIR, LOGS_DIR):
+    for d in (DATA_DIR, COVERS_DIR, HEROES_DIR, ICONS_DIR, AVATARS_DIR, SCREENSHOTS_DIR, ASSETS_DIR, LOGS_DIR):
         d.mkdir(parents=True, exist_ok=True)
 
 

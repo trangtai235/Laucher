@@ -6,7 +6,6 @@ from typing import Optional
 import psutil
 from PyQt5.QtCore import Qt
 from PyQt5.QtGui import QIcon
-from PyQt5.QtNetwork import QLocalServer, QLocalSocket
 from PyQt5.QtWidgets import QApplication
 
 from nexus import APP_NAME, APP_USER_MODEL_ID
@@ -16,7 +15,32 @@ from nexus.ui.main_window import MainWindow
 from nexus.ui.theme import get_stylesheet, set_custom_theme_colors
 from nexus.utils import ensure_app_icons
 
-SINGLE_INSTANCE_KEY = "NexusGameLauncher_LocalIPC"
+SINGLE_INSTANCE_KEY = "Local\\NexusGameLauncher_SingleInstance"
+_ERROR_ALREADY_EXISTS = 183
+
+
+def _acquire_single_instance_mutex(name: str):
+    """Acquire a Win32 Named Mutex without loading PyQt5.QtNetwork (~2 MB saved)."""
+    try:
+        kernel32 = ctypes.windll.kernel32
+        kernel32.CreateMutexW.argtypes = [ctypes.c_void_p, ctypes.c_bool, ctypes.c_wchar_p]
+        kernel32.CreateMutexW.restype = ctypes.c_void_p
+        handle = kernel32.CreateMutexW(None, False, name)
+        already = kernel32.GetLastError() == _ERROR_ALREADY_EXISTS
+        return handle, already
+    except Exception:
+        return None, False
+
+
+def _focus_existing_window(title: str) -> None:
+    try:
+        user32 = ctypes.windll.user32
+        hwnd = user32.FindWindowW(None, title)
+        if hwnd:
+            user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+            user32.SetForegroundWindow(hwnd)
+    except Exception:
+        pass
 
 
 def _parse_wait_pid(argv: list[str]) -> Optional[int]:
@@ -77,19 +101,17 @@ def main() -> int:
     no_single = "--no-single-instance" in sys.argv
     minimized = "--minimized" in sys.argv
 
-    local_server = None
+    mutex_handle = None
     if not no_single:
-        probe = QLocalSocket()
-        probe.connectToServer(SINGLE_INSTANCE_KEY)
-        if probe.waitForConnected(250):
-            probe.write(b"SHOW")
-            probe.flush()
-            probe.waitForBytesWritten(250)
-            probe.disconnectFromServer()
+        mutex_handle, already_running = _acquire_single_instance_mutex(SINGLE_INSTANCE_KEY)
+        if already_running:
+            _focus_existing_window(APP_NAME)
+            if mutex_handle:
+                try:
+                    ctypes.windll.kernel32.CloseHandle(ctypes.c_void_p(mutex_handle))
+                except Exception:
+                    pass
             return 0
-        QLocalServer.removeServer(SINGLE_INSTANCE_KEY)
-        local_server = QLocalServer()
-        local_server.listen(SINGLE_INSTANCE_KEY)
 
     db = GameDatabase(DB_PATH)
     set_custom_theme_colors(db.get_setting("custom_theme_colors", {}))
@@ -97,22 +119,15 @@ def main() -> int:
     app.setStyleSheet(get_stylesheet(saved_theme))
     window = MainWindow(db, app_icon=app_icon)
 
-    if local_server is not None:
-        def _on_new_conn():
-            sock = local_server.nextPendingConnection()
-            if sock:
-                sock.waitForReadyRead(200)
-                sock.disconnectFromServer()
-            window.show_and_raise()
-
-        local_server.newConnection.connect(_on_new_conn)
-
     if not minimized:
         window.show()
 
     exit_code = app.exec_()
-    if local_server is not None:
-        local_server.close()
+    if mutex_handle:
+        try:
+            ctypes.windll.kernel32.CloseHandle(ctypes.c_void_p(mutex_handle))
+        except Exception:
+            pass
     return exit_code
 
 

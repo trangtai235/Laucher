@@ -54,7 +54,15 @@ def get_process_memory_mb() -> float:
 
 
 def trim_process_memory() -> bool:
-    """Release unused working-set memory pages back to Windows safely."""
+    """Compact C-heap and release unused working-set memory pages back to Windows safely."""
+    try:
+        from PyQt5.QtGui import QPixmapCache
+        from PyQt5.QtWidgets import QApplication
+
+        if QApplication.instance() is not None:
+            QPixmapCache.clear()
+    except Exception:
+        pass
     try:
         gc.collect()
     except Exception:
@@ -63,6 +71,12 @@ def trim_process_memory() -> bool:
     ok_empty = False
     try:
         kernel32 = ctypes.windll.kernel32
+        kernel32.GetProcessHeap.restype = ctypes.c_void_p
+        kernel32.HeapCompact.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+        kernel32.HeapCompact.restype = ctypes.c_size_t
+        heap = kernel32.GetProcessHeap()
+        if heap:
+            kernel32.HeapCompact(heap, 0)
         kernel32.GetCurrentProcess.restype = ctypes.c_void_p
         kernel32.SetProcessWorkingSetSize.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_size_t]
         kernel32.SetProcessWorkingSetSize.restype = ctypes.c_int
@@ -78,6 +92,67 @@ def trim_process_memory() -> bool:
     except Exception:
         return False
     return ok_ws or ok_empty
+
+
+def set_display_refresh_rate(hz: int) -> tuple[bool, str]:
+    """Safely switch primary display refresh rate via Win32 ChangeDisplaySettingsW."""
+    target_hz = int(hz or 0)
+    if target_hz < 30 or target_hz > 500:
+        return False, "Tần số quét không hợp lệ."
+    if os.name != "nt":
+        return False, "Chỉ hỗ trợ trên Windows."
+    try:
+        class _DEVMODEW(ctypes.Structure):
+            _fields_ = [
+                ("dmDeviceName", ctypes.c_wchar * 32),
+                ("dmSpecVersion", ctypes.c_uint16),
+                ("dmDriverVersion", ctypes.c_uint16),
+                ("dmSize", ctypes.c_uint16),
+                ("dmDriverExtra", ctypes.c_uint16),
+                ("dmFields", ctypes.c_uint32),
+                ("dmPositionX", ctypes.c_int32),
+                ("dmPositionY", ctypes.c_int32),
+                ("dmDisplayOrientation", ctypes.c_uint32),
+                ("dmDisplayFixedOutput", ctypes.c_uint32),
+                ("dmColor", ctypes.c_int16),
+                ("dmDuplex", ctypes.c_int16),
+                ("dmYResolution", ctypes.c_int16),
+                ("dmTTOption", ctypes.c_int16),
+                ("dmCollate", ctypes.c_int16),
+                ("dmFormName", ctypes.c_wchar * 32),
+                ("dmLogPixels", ctypes.c_uint16),
+                ("dmBitsPerPel", ctypes.c_uint32),
+                ("dmPelsWidth", ctypes.c_uint32),
+                ("dmPelsHeight", ctypes.c_uint32),
+                ("dmDisplayFlags", ctypes.c_uint32),
+                ("dmDisplayFrequency", ctypes.c_uint32),
+                ("dmICMMethod", ctypes.c_uint32),
+                ("dmICMIntent", ctypes.c_uint32),
+                ("dmMediaType", ctypes.c_uint32),
+                ("dmDitherType", ctypes.c_uint32),
+                ("dmReserved1", ctypes.c_uint32),
+                ("dmReserved2", ctypes.c_uint32),
+                ("dmPanningWidth", ctypes.c_uint32),
+                ("dmPanningHeight", ctypes.c_uint32),
+            ]
+
+        ENUM_CURRENT_SETTINGS = -1
+        DM_DISPLAYFREQUENCY = 0x00400000
+        user32 = ctypes.windll.user32
+        dm = _DEVMODEW()
+        dm.dmSize = ctypes.sizeof(_DEVMODEW)
+        if not user32.EnumDisplaySettingsW(None, ENUM_CURRENT_SETTINGS, ctypes.byref(dm)):
+            return False, "Không đọc được thông số màn hình."
+        if int(dm.dmDisplayFrequency) == target_hz:
+            return True, f"Màn hình đang ở {target_hz}Hz."
+        dm.dmDisplayFrequency = target_hz
+        dm.dmFields = DM_DISPLAYFREQUENCY
+        res = user32.ChangeDisplaySettingsW(ctypes.byref(dm), 0)
+        if res == 0:
+            return True, f"Đã chuyển màn hình sang {target_hz}Hz."
+        return False, f"Màn hình không hỗ trợ {target_hz}Hz (mã {res})."
+    except Exception as exc:
+        return False, f"Không đổi được tần số quét: {exc}"
 
 
 def _run_powercfg(args: list[str], timeout: float = 5.0) -> tuple[bool, str]:

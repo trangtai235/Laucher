@@ -7,8 +7,6 @@ from ctypes import wintypes
 from pathlib import Path
 from typing import Optional
 
-from PIL import Image
-
 _MIN_FILE_BYTES = 64
 _MIN_DIM = 16
 _IMAGE_EXTS = (".jpg", ".jpeg", ".png", ".webp", ".bmp")
@@ -21,7 +19,7 @@ def _icon_cache_path(exe_path: str, dest_dir: Path) -> Path:
     return dest_dir / f"icon_{key}.png"
 
 
-def _atomic_save_pil(im: Image.Image, out_path: Path, fmt: str = "JPEG", **save_kwargs) -> bool:
+def _atomic_save_pil(im, out_path: Path, fmt: str = "JPEG", **save_kwargs) -> bool:
     out_path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(prefix=".tmp_", suffix=out_path.suffix, dir=str(out_path.parent))
     try:
@@ -38,7 +36,9 @@ def _atomic_save_pil(im: Image.Image, out_path: Path, fmt: str = "JPEG", **save_
         return False
 
 
-def _composite_to_rgb(im: Image.Image, bg: tuple[int, int, int] = _MATTE_BG) -> Image.Image:
+def _composite_to_rgb(im, bg: tuple[int, int, int] = _MATTE_BG):
+    from PIL import Image
+
     if im.mode in ("RGBA", "LA") or (im.mode == "P" and "transparency" in im.info):
         rgba = im.convert("RGBA")
         canvas = Image.new("RGBA", rgba.size, (*bg, 255))
@@ -64,6 +64,8 @@ def is_valid_image_file(path: Optional[str]) -> bool:
         p = Path(path)
         if not p.is_file() or p.stat().st_size < _MIN_FILE_BYTES:
             return False
+        from PIL import Image
+
         with Image.open(p) as im:
             w, h = im.size
             if w < _MIN_DIM or h < _MIN_DIM:
@@ -94,6 +96,8 @@ def load_safe_pixmap(path: Optional[str], max_size: Optional[tuple[int, int]] = 
     if max_size is not None:
         cap_w, cap_h = max(16, int(max_size[0])), max(16, int(max_size[1]))
         try:
+            from PIL import Image
+
             with Image.open(p) as im:
                 w, h = im.size
                 if w < _MIN_DIM or h < _MIN_DIM:
@@ -130,6 +134,8 @@ def load_safe_pixmap(path: Optional[str], max_size: Optional[tuple[int, int]] = 
 
     # Fallback via Pillow for formats Qt plugins miss (WebP, CMYK JPEG, non-standard PNG/ICO)
     try:
+        from PIL import Image
+
         with Image.open(p) as im:
             w, h = im.size
             if w < _MIN_DIM or h < _MIN_DIM:
@@ -229,6 +235,8 @@ def extract_exe_icon(exe_path: str, dest_dir: Path) -> Optional[str]:
     # Direct .ico extraction via Pillow (picks largest crisp frame)
     if exe_path.lower().endswith(".ico"):
         try:
+            from PIL import Image
+
             with Image.open(exe_path) as im:
                 sizes = getattr(im, "ico", None)
                 if sizes and hasattr(sizes, "sizes"):
@@ -291,6 +299,8 @@ def cache_image_copy(
         out_path = dest_dir / f"{prefix}_{digest}{ext}"
         if is_valid_image_file(str(out_path)):
             return str(out_path)
+        from PIL import Image
+
         with Image.open(src_path) as im:
             w, h = im.size
             if w < _MIN_DIM or h < _MIN_DIM:

@@ -1,11 +1,9 @@
 import os
 from collections import OrderedDict
-from pathlib import Path
 from typing import Optional
 
-from PIL import Image
-from PyQt5.QtCore import QObject, QRunnable, QThreadPool, pyqtSignal
-from PyQt5.QtGui import QImage, QPixmap, QPixmapCache
+from PyQt5.QtCore import QObject, QRunnable, QSize, QThreadPool, pyqtSignal
+from PyQt5.QtGui import QImage, QImageReader, QPixmap, QPixmapCache
 
 _MIN_FILE_BYTES = 64
 _MIN_DIM = 16
@@ -19,33 +17,56 @@ def _decode_scaled_qimage(
     fast_resample: bool = False,
 ) -> Optional[QImage]:
     try:
-        p = Path(path_str)
-        st = p.stat()
+        st = os.stat(path_str)
         if st.st_size < _MIN_FILE_BYTES:
             return None
-        with Image.open(p) as im:
-            w, h = im.size
+        reader = QImageReader(path_str)
+        reader.setAutoTransform(True)
+        sz = reader.size()
+        w, h = sz.width(), sz.height()
+        if w > 0 and h > 0:
             if w < _MIN_DIM or h < _MIN_DIM:
                 return None
             cap_w = max(48, int(round(target_w * scale_factor)))
             cap_h = max(48, int(round(target_h * scale_factor)))
-            if im.format == "JPEG" and (w > cap_w or h > cap_h):
-                im.draft("RGB", (cap_w, cap_h))
-            has_alpha = im.mode in ("RGBA", "LA") or (im.mode == "P" and "transparency" in im.info)
-            work = im
-            if has_alpha:
-                if work.mode != "RGBA":
-                    work = work.convert("RGBA")
-            elif work.mode != "RGB":
-                work = work.convert("RGB")
-            if work.width > cap_w or work.height > cap_h:
-                resample = Image.Resampling.BILINEAR if fast_resample else Image.Resampling.LANCZOS
-                work.thumbnail((cap_w, cap_h), resample)
-            if has_alpha:
-                raw = work.tobytes("raw", "RGBA")
-                return QImage(raw, work.width, work.height, work.width * 4, QImage.Format_RGBA8888).copy()
-            raw = work.tobytes("raw", "RGB")
-            return QImage(raw, work.width, work.height, work.width * 3, QImage.Format_RGB888).copy()
+            if w > cap_w or h > cap_h:
+                ratio = min(cap_w / float(w), cap_h / float(h))
+                reader.setScaledSize(QSize(max(1, int(round(w * ratio))), max(1, int(round(h * ratio)))))
+        qimg = reader.read()
+        if qimg.isNull():
+            # Fallback to Pillow only if Qt image plugins miss this format (e.g. certain WebP/CMYK)
+            from PIL import Image
+
+            with Image.open(path_str) as im:
+                iw, ih = im.size
+                if iw < _MIN_DIM or ih < _MIN_DIM:
+                    return None
+                cap_w = max(48, int(round(target_w * scale_factor)))
+                cap_h = max(48, int(round(target_h * scale_factor)))
+                if im.format == "JPEG" and (iw > cap_w or ih > cap_h):
+                    im.draft("RGB", (cap_w, cap_h))
+                has_alpha = im.mode in ("RGBA", "LA") or (im.mode == "P" and "transparency" in im.info)
+                work = im.convert("RGBA" if has_alpha else "RGB")
+                if work.width > cap_w or work.height > cap_h:
+                    work.thumbnail(
+                        (cap_w, cap_h),
+                        Image.Resampling.BILINEAR if fast_resample else Image.Resampling.LANCZOS,
+                    )
+                if has_alpha:
+                    raw = work.tobytes("raw", "RGBA")
+                    return QImage(raw, work.width, work.height, work.width * 4, QImage.Format_RGBA8888).copy()
+                raw = work.tobytes("raw", "RGB")
+                return QImage(raw, work.width, work.height, work.width * 3, QImage.Format_RGB888).copy()
+
+        if qimg.width() < _MIN_DIM or qimg.height() < _MIN_DIM:
+            return None
+        if qimg.hasAlphaChannel():
+            if qimg.format() != QImage.Format_RGBA8888:
+                qimg = qimg.convertToFormat(QImage.Format_RGBA8888)
+        else:
+            if qimg.format() != QImage.Format_RGB888:
+                qimg = qimg.convertToFormat(QImage.Format_RGB888)
+        return qimg
     except Exception:
         return None
 
@@ -119,6 +140,11 @@ class PixmapCache(QObject):
         self._missing_paths: set[str] = set()
         self._pool = QThreadPool(self)
         self._pool.setMaxThreadCount(max(1, int(max_threads)))
+        self._pool.setExpiryTimeout(5000)
+        try:
+            QPixmapCache.setCacheLimit(1024)
+        except Exception:
+            pass
         self._signals = _DecodeSignals(self)
         self._signals.finished.connect(self._on_decoded)
 
@@ -162,12 +188,20 @@ class PixmapCache(QObject):
             self._scale_factor = 1.0
             self._fast_resample = True
             self._pool.setMaxThreadCount(1)
+            try:
+                QPixmapCache.setCacheLimit(512)
+            except Exception:
+                pass
         else:
             self._max_bytes = 24 * 1024 * 1024
             self._max_items = 140
             self._scale_factor = 1.2
             self._fast_resample = False
             self._pool.setMaxThreadCount(2)
+            try:
+                QPixmapCache.setCacheLimit(1024)
+            except Exception:
+                pass
         if old_scale != self._scale_factor:
             self.clear()
         else:

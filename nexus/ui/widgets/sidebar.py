@@ -349,6 +349,7 @@ class Sidebar(QWidget):
     low_ram_toggled = pyqtSignal(bool)
     trim_ram_clicked = pyqtSignal()
     shortcuts_clicked = pyqtSignal()
+    console_clicked = pyqtSignal()
 
     def __init__(self, parent: Optional[QWidget] = None):
         super().__init__(parent)
@@ -436,6 +437,8 @@ class Sidebar(QWidget):
         self._btn_launchers = self._make_btn("Trình khởi chạy", "collection", "launchers", "#A78BFA")
         self._btn_stats = self._make_btn("Thống kê", "collection", "stats", "#34D399")
         self._btn_friends = self._make_btn("Bạn bè & Chat", "collection", "friends", "#38BDF8")
+        self._btn_media = self._make_btn("Khoảnh khắc", "collection", "media", "#F472B6")
+        self._btn_storage = self._make_btn("Ổ cứng & Dọn", "collection", "storage", "#FB923C")
         self._btn_running.hide()
         self._btn_hidden.hide()
         self._btn_all.setChecked(True)
@@ -522,6 +525,15 @@ class Sidebar(QWidget):
         sr.addWidget(self._set_icon_lbl)
         sr.addWidget(self._set_txt_lbl, 1)
         foot_row.addWidget(self._btn_settings, 1)
+
+        btn_console = QPushButton("TV")
+        btn_console.setObjectName("NavItem")
+        btn_console.setFixedSize(36, 36)
+        btn_console.setStyleSheet("text-align: center; padding: 0px; font-size: 11px; font-weight: 800; color: #38BDF8;")
+        btn_console.setCursor(Qt.PointingHandCursor)
+        btn_console.setToolTip("Mở chế độ Console toàn màn hình (F10)")
+        btn_console.clicked.connect(self.console_clicked.emit)
+        foot_row.addWidget(btn_console)
 
         btn_help = QPushButton("?")
         btn_help.setObjectName("NavItem")
@@ -962,6 +974,8 @@ class Sidebar(QWidget):
             "launchers": self._btn_launchers,
             "stats": self._btn_stats,
             "friends": self._btn_friends,
+            "media": self._btn_media,
+            "storage": self._btn_storage,
         }
         target = mapping.get(collection, self._btn_all)
         for b in self._buttons:

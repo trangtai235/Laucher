@@ -185,6 +185,7 @@ class StatsView(QWidget):
     launch_game_requested = pyqtSignal(int)
     delete_session_requested = pyqtSignal(int)
     range_changed = pyqtSignal(int)
+    export_wrapped_requested = pyqtSignal()
 
     def __init__(self, parent: Optional[QWidget] = None):
         super().__init__(parent)
@@ -235,6 +236,13 @@ class StatsView(QWidget):
             seg_lay.addWidget(b)
             self._range_btns[d] = b
         hdr.addWidget(seg)
+        btn_wrap = QPushButton("Xuất Thẻ Game thủ (PNG)")
+        btn_wrap.setObjectName("AccentButton")
+        btn_wrap.setFixedHeight(32)
+        btn_wrap.setStyleSheet("padding: 4px 12px; font-size: 11px; font-weight: 700; border-radius: 9px;")
+        btn_wrap.setCursor(Qt.PointingHandCursor)
+        btn_wrap.clicked.connect(self.export_wrapped_requested.emit)
+        hdr.addWidget(btn_wrap)
         self._root.addLayout(hdr)
 
         # 4 KPI Cards
@@ -286,6 +294,24 @@ class StatsView(QWidget):
         hist_lay.addStretch()
         bot_row.addWidget(hist_card, 3)
         self._root.addLayout(bot_row)
+
+        # Achievements & Laptop Telemetry row
+        extra_row = QHBoxLayout()
+        extra_row.setSpacing(12)
+        ach_card, ach_lay = self._make_section_card("HUY HIỆU & THÀNH TỰU NEXUS")
+        self._ach_body = QVBoxLayout()
+        self._ach_body.setSpacing(6)
+        ach_lay.addLayout(self._ach_body)
+        ach_lay.addStretch()
+        extra_row.addWidget(ach_card, 1)
+
+        tel_card, tel_lay = self._make_section_card("SỨC KHỎE LAPTOP THEO GAME")
+        self._tel_body = QVBoxLayout()
+        self._tel_body.setSpacing(6)
+        tel_lay.addLayout(self._tel_body)
+        tel_lay.addStretch()
+        extra_row.addWidget(tel_card, 1)
+        self._root.addLayout(extra_row)
 
         self._root.addStretch()
         scroll.setWidget(self._host)
@@ -542,3 +568,37 @@ class StatsView(QWidget):
                 hl.addWidget(btn_del)
 
                 self._hist_body.addWidget(row_f)
+
+    def set_extras(self, achievements: list[dict], telemetry_rows: list[dict]) -> None:
+        theme = get_current_theme()
+        self._clear_layout(self._ach_body)
+        if not achievements:
+            self._ach_body.addWidget(QLabel("Chưa có dữ liệu thành tựu."))
+        else:
+            unlocked_cnt = sum(1 for a in achievements if a.get("unlocked"))
+            sum_lbl = QLabel(f"Đã mở khóa {unlocked_cnt}/{len(achievements)} huy hiệu")
+            sum_lbl.setStyleSheet(f"font-size: 12px; font-weight: 700; color: {theme['accent']};")
+            self._ach_body.addWidget(sum_lbl)
+            for a in achievements:
+                col = a["color"] if a.get("unlocked") else theme["text_muted"]
+                mark = "★" if a.get("unlocked") else f"{a.get('progress_pct', 0)}%"
+                lbl = QLabel(f"[{mark}]  {a['title']} — {a['desc']}")
+                lbl.setWordWrap(True)
+                lbl.setStyleSheet(f"font-size: 11px; color: {col}; font-weight: {'700' if a.get('unlocked') else '500'};")
+                self._ach_body.addWidget(lbl)
+
+        self._clear_layout(self._tel_body)
+        if not telemetry_rows:
+            empty = QLabel("Chơi game từ Nexus (>15 giây) để tự động đo CPU, RAM đỉnh và mức tụt pin.")
+            empty.setWordWrap(True)
+            empty.setStyleSheet(f"font-size: 12px; color: {theme['text_muted']};")
+            self._tel_body.addWidget(empty)
+        else:
+            for r in telemetry_rows[:8]:
+                batt_s = f" • Pin -{r['avg_battery_drain']:.0f}%" if r.get("avg_battery_drain") is not None else ""
+                lbl = QLabel(
+                    f"• {r['title']}: CPU TB {r['avg_cpu']}% (đỉnh {r['peak_cpu']}%) • RAM đỉnh {r['peak_ram_pct']}%{batt_s}"
+                )
+                lbl.setWordWrap(True)
+                lbl.setStyleSheet(f"font-size: 11px; color: {theme['text_primary']};")
+                self._tel_body.addWidget(lbl)

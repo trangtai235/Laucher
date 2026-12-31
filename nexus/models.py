@@ -7,7 +7,7 @@ def now_iso() -> str:
     return datetime.now().isoformat(timespec="seconds")
 
 
-@dataclass
+@dataclass(slots=True)
 class Game:
     id: Optional[int] = None
     title: str = ""
@@ -41,7 +41,7 @@ class Game:
     updated_at: str = field(default_factory=now_iso)
 
 
-@dataclass
+@dataclass(slots=True)
 class DiscoveredGame:
     title: str
     platform: str = "pc"
@@ -57,7 +57,7 @@ class DiscoveredGame:
     already_exists: bool = False
 
 
-@dataclass
+@dataclass(slots=True)
 class PlaySession:
     id: Optional[int] = None
     game_id: int = 0
@@ -66,7 +66,7 @@ class PlaySession:
     duration_seconds: int = 0
 
 
-@dataclass
+@dataclass(slots=True)
 class GameFolder:
     id: Optional[int] = None
     name: str = ""
@@ -76,7 +76,7 @@ class GameFolder:
     created_at: str = field(default_factory=now_iso)
 
 
-@dataclass
+@dataclass(slots=True)
 class FilterState:
     collection: str = "all"  # all | recent | favorites | running | hidden | launchers
     platform: Optional[str] = None
@@ -89,7 +89,7 @@ class FilterState:
     sort_by: str = "recent"  # recent | title_asc | title_desc | playtime | rating | added
 
 
-@dataclass
+@dataclass(slots=True)
 class SystemStats:
     cpu_percent: float = 0.0
     ram_percent: float = 0.0
@@ -100,7 +100,7 @@ class SystemStats:
     app_ram_mb: float = 0.0
 
 
-@dataclass
+@dataclass(slots=True)
 class GameLauncherApp:
     id: Optional[int] = None
     name: str = ""
@@ -117,7 +117,7 @@ class GameLauncherApp:
     added_at: str = field(default_factory=now_iso)
 
 
-@dataclass
+@dataclass(slots=True)
 class DiscoveredLauncher:
     name: str
     category: str = "store"

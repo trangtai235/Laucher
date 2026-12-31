@@ -670,3 +670,92 @@ drop policy if exists dm_update_recipient_read on public.direct_messages;
 create policy dm_update_recipient_read on public.direct_messages for update to authenticated using ((select auth.uid()) = recipient_id) with check ((select auth.uid()) = recipient_id);
 drop policy if exists dm_delete_sender on public.direct_messages;
 create policy dm_delete_sender on public.direct_messages for delete to authenticated using ((select auth.uid()) = sender_id);
+
+-- =====================================================================
+-- v0.5.0: Chat Images, Public Gamer Profile Stats & Squads (max 15)
+-- =====================================================================
+alter table public.direct_messages drop constraint if exists direct_messages_msg_type_check;
+alter table public.direct_messages
+  add constraint direct_messages_msg_type_check
+  check (msg_type in ('text', 'game_invite', 'image'));
+
+alter table public.user_presence
+  add column if not exists top_games jsonb not null default '[]'::jsonb,
+  add column if not exists badges text[] not null default '{}'::text[];
+
+create schema if not exists nexus_private;
+revoke all on schema nexus_private from public;
+grant usage on schema nexus_private to authenticated;
+
+create table if not exists public.squads (
+  id bigint generated always as identity primary key,
+  name text not null check (char_length(name) between 1 and 40),
+  invite_code text not null unique,
+  owner_id uuid not null references auth.users(id) on delete cascade,
+  pinned_note text not null default '' check (char_length(pinned_note) <= 120),
+  accent_color text not null default '#38BDF8',
+  created_at timestamptz not null default pg_catalog.now(),
+  updated_at timestamptz not null default pg_catalog.now()
+);
+create index if not exists idx_squads_owner_id on public.squads (owner_id);
+
+create table if not exists public.squad_members (
+  squad_id bigint not null references public.squads(id) on delete cascade,
+  user_id uuid not null references auth.users(id) on delete cascade,
+  role text not null default 'member' check (role in ('owner', 'member')),
+  joined_at timestamptz not null default pg_catalog.now(),
+  primary key (squad_id, user_id)
+);
+create index if not exists idx_squad_members_user_id on public.squad_members (user_id);
+
+create table if not exists public.squad_messages (
+  id bigint generated always as identity primary key,
+  squad_id bigint not null references public.squads(id) on delete cascade,
+  sender_id uuid not null references auth.users(id) on delete cascade,
+  body text not null check (char_length(body) between 1 and 500),
+  msg_type text not null default 'text' check (msg_type in ('text', 'game_invite')),
+  meta jsonb not null default '{}'::jsonb,
+  created_at timestamptz not null default pg_catalog.now()
+);
+create index if not exists idx_squad_messages_squad_id_desc on public.squad_messages (squad_id, id desc);
+create index if not exists idx_squad_messages_sender on public.squad_messages (sender_id);
+
+revoke all on table public.squads, public.squad_members, public.squad_messages from anon;
+grant select, insert, update, delete on table public.squads, public.squad_members, public.squad_messages to authenticated;
+grant usage, select on sequence public.squads_id_seq, public.squad_messages_id_seq to authenticated;
+
+alter table public.squads enable row level security;
+alter table public.squads force row level security;
+alter table public.squad_members enable row level security;
+alter table public.squad_members force row level security;
+alter table public.squad_messages enable row level security;
+alter table public.squad_messages force row level security;
+
+drop policy if exists squads_select_auth on public.squads;
+create policy squads_select_auth on public.squads for select to authenticated using (true);
+drop policy if exists squads_insert_own on public.squads;
+create policy squads_insert_own on public.squads for insert to authenticated with check ((select auth.uid()) = owner_id);
+drop policy if exists squads_update_owner on public.squads;
+create policy squads_update_owner on public.squads for update to authenticated using ((select auth.uid()) = owner_id) with check ((select auth.uid()) = owner_id);
+drop policy if exists squads_delete_owner on public.squads;
+create policy squads_delete_owner on public.squads for delete to authenticated using ((select auth.uid()) = owner_id);
+
+drop policy if exists squad_members_select_member on public.squad_members;
+create policy squad_members_select_member on public.squad_members for select to authenticated
+  using ((select auth.uid()) = user_id or nexus_private.is_squad_member(squad_id) or nexus_private.is_squad_owner(squad_id));
+drop policy if exists squad_members_insert_self on public.squad_members;
+create policy squad_members_insert_self on public.squad_members for insert to authenticated
+  with check ((select auth.uid()) = user_id and (role = 'member' or (role = 'owner' and nexus_private.is_squad_owner(squad_id))));
+drop policy if exists squad_members_delete_self_or_owner on public.squad_members;
+create policy squad_members_delete_self_or_owner on public.squad_members for delete to authenticated
+  using ((select auth.uid()) = user_id or nexus_private.is_squad_owner(squad_id));
+
+drop policy if exists squad_messages_select_member on public.squad_messages;
+create policy squad_messages_select_member on public.squad_messages for select to authenticated
+  using (nexus_private.is_squad_member(squad_id));
+drop policy if exists squad_messages_insert_member on public.squad_messages;
+create policy squad_messages_insert_member on public.squad_messages for insert to authenticated
+  with check ((select auth.uid()) = sender_id and nexus_private.is_squad_member(squad_id));
+drop policy if exists squad_messages_delete_sender on public.squad_messages;
+create policy squad_messages_delete_sender on public.squad_messages for delete to authenticated
+  using ((select auth.uid()) = sender_id);

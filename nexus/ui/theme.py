@@ -2,8 +2,6 @@ import tempfile
 from pathlib import Path
 from typing import Optional
 
-from PIL import Image, ImageDraw
-
 THEMES = {
     "cyber_nebula": {
         "label": "Cyber Nebula (Tím Xanh)",
@@ -267,7 +265,7 @@ _GLYPH_CACHE: dict[str, str] = {}
 
 
 def get_ui_glyph_url(name: str) -> str:
-    """Return POSIX file path of a crisp Pillow-rendered PNG glyph (zero QtSvg dependency)."""
+    """Return POSIX file path of a crisp Qt-rendered PNG glyph (zero QtSvg/PIL dependency)."""
     if name in _GLYPH_CACHE and Path(_GLYPH_CACHE[name]).is_file():
         return _GLYPH_CACHE[name]
 
@@ -275,22 +273,35 @@ def get_ui_glyph_url(name: str) -> str:
     out_dir.mkdir(parents=True, exist_ok=True)
     out_path = out_dir / f"{name}.png"
     if not out_path.is_file():
+        from PyQt5.QtCore import QPointF, Qt
+        from PyQt5.QtGui import QColor, QImage, QPainter, QPen, QPolygonF
+
         if name.startswith("check_"):
             color = "#06111F" if name.endswith("dark") else "#FFFFFF"
             size = 64
-            im = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-            d = ImageDraw.Draw(im)
-            d.line([(14, 34), (27, 47), (51, 18)], fill=color, width=9, joint="curve")
-            im = im.resize((16, 16), Image.Resampling.LANCZOS)
-            im.save(out_path, "PNG")
+            img = QImage(size, size, QImage.Format_ARGB32)
+            img.fill(Qt.transparent)
+            p = QPainter(img)
+            p.setRenderHint(QPainter.Antialiasing, True)
+            pen = QPen(QColor(color), 9.0, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
+            p.setPen(pen)
+            p.drawPolyline(QPolygonF([QPointF(14, 34), QPointF(27, 47), QPointF(51, 18)]))
+            p.end()
+            img = img.scaled(16, 16, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+            img.save(str(out_path), "PNG")
         else:
             color = "#334155" if name.endswith("dark") else "#CBD5E1"
             size = 48
-            im = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-            d = ImageDraw.Draw(im)
-            d.line([(8, 16), (24, 33), (40, 16)], fill=color, width=7, joint="curve")
-            im = im.resize((12, 12), Image.Resampling.LANCZOS)
-            im.save(out_path, "PNG")
+            img = QImage(size, size, QImage.Format_ARGB32)
+            img.fill(Qt.transparent)
+            p = QPainter(img)
+            p.setRenderHint(QPainter.Antialiasing, True)
+            pen = QPen(QColor(color), 7.0, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
+            p.setPen(pen)
+            p.drawPolyline(QPolygonF([QPointF(8, 16), QPointF(24, 33), QPointF(40, 16)]))
+            p.end()
+            img = img.scaled(12, 12, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+            img.save(str(out_path), "PNG")
 
     posix = out_path.resolve().as_posix()
     _GLYPH_CACHE[name] = posix

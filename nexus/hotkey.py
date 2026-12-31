@@ -12,12 +12,20 @@ MOD_WIN = 0x0008
 MOD_NOREPEAT = 0x4000
 WM_HOTKEY = 0x0312
 _HOTKEY_ID = 0x4E47  # "NG"
+_SCREENSHOT_HOTKEY_ID = 0x4E53  # "NS"
 
 HOTKEY_PRESETS = {
     "alt+space": ("Alt + Space", MOD_ALT | MOD_NOREPEAT, 0x20),
     "ctrl+shift+g": ("Ctrl + Shift + G", MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, ord("G")),
     "alt+g": ("Alt + G", MOD_ALT | MOD_NOREPEAT, ord("G")),
     "none": ("Tắt phím tắt toàn cục", 0, 0),
+}
+
+SCREENSHOT_HOTKEY_PRESETS = {
+    "alt+shift+s": ("Alt + Shift + S", MOD_ALT | MOD_SHIFT | MOD_NOREPEAT, ord("S")),
+    "ctrl+shift+s": ("Ctrl + Shift + S", MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, ord("S")),
+    "alt+f12": ("Alt + F12", MOD_ALT | MOD_NOREPEAT, 0x7B),
+    "none": ("Tắt phím chụp nhanh", 0, 0),
 }
 
 
@@ -30,17 +38,16 @@ def parse_hotkey_preset(preset_key: str) -> tuple[int, int]:
 
 
 class _WinHotkeyFilter(QAbstractNativeEventFilter):
-    def __init__(self, hotkey_id: int, callback):
+    def __init__(self, handlers: dict[int, object]):
         super().__init__()
-        self._hotkey_id = hotkey_id
-        self._callback = callback
+        self._handlers = handlers
 
     def nativeEventFilter(self, eventType, message):
         try:
             if eventType in (b"windows_generic_MSG", b"windows_dispatcher_MSG"):
                 msg = wintypes.MSG.from_address(int(message))
-                if msg.message == WM_HOTKEY and msg.wParam == self._hotkey_id:
-                    self._callback()
+                if msg.message == WM_HOTKEY and msg.wParam in self._handlers:
+                    self._handlers[msg.wParam]()
                     return True, 0
         except Exception:
             pass
@@ -49,12 +56,19 @@ class _WinHotkeyFilter(QAbstractNativeEventFilter):
 
 class GlobalHotkeyManager(QObject):
     triggered = pyqtSignal()
+    screenshot_triggered = pyqtSignal()
 
     def __init__(self, parent: Optional[QObject] = None):
         super().__init__(parent)
         self._registered = False
+        self._ss_registered = False
         self._current_preset = "none"
-        self._filter = _WinHotkeyFilter(_HOTKEY_ID, self.triggered.emit)
+        self._filter = _WinHotkeyFilter(
+            {
+                _HOTKEY_ID: self.triggered.emit,
+                _SCREENSHOT_HOTKEY_ID: self.screenshot_triggered.emit,
+            }
+        )
         self._filter_installed = False
 
     def register(self, preset_key: str) -> tuple[bool, str]:
@@ -96,8 +110,40 @@ class GlobalHotkeyManager(QObject):
                 pass
             self._registered = False
 
+    def register_screenshot(self, preset_key: str) -> tuple[bool, str]:
+        self.unregister_screenshot()
+        key = (preset_key or "none").strip().lower()
+        if key not in SCREENSHOT_HOTKEY_PRESETS:
+            key = "none"
+        label, mods, vk = SCREENSHOT_HOTKEY_PRESETS[key]
+        if key == "none" or vk == 0:
+            return True, "Đã tắt phím chụp màn hình nhanh."
+        app = QApplication.instance()
+        if app is not None and not self._filter_installed:
+            app.installNativeEventFilter(self._filter)
+            self._filter_installed = True
+        try:
+            user32 = ctypes.windll.user32
+            user32.RegisterHotKey.argtypes = [wintypes.HWND, ctypes.c_int, wintypes.UINT, wintypes.UINT]
+            user32.RegisterHotKey.restype = wintypes.BOOL
+            if bool(user32.RegisterHotKey(None, _SCREENSHOT_HOTKEY_ID, mods, vk)):
+                self._ss_registered = True
+                return True, f"Đã bật phím chụp nhanh: {label}"
+            return False, f"Phím tắt chụp {label} đang bị chiếm."
+        except Exception as exc:
+            return False, f"Lỗi đăng ký phím chụp: {exc}"
+
+    def unregister_screenshot(self) -> None:
+        if self._ss_registered:
+            try:
+                ctypes.windll.user32.UnregisterHotKey(None, _SCREENSHOT_HOTKEY_ID)
+            except Exception:
+                pass
+            self._ss_registered = False
+
     def cleanup(self) -> None:
         self.unregister()
+        self.unregister_screenshot()
         app = QApplication.instance()
         if app is not None and self._filter_installed:
             try:

@@ -1,11 +1,15 @@
+from pathlib import Path
 from typing import Optional
 
 from PyQt5.QtCore import Qt, QThread, QTimer, pyqtSignal
+from PyQt5.QtGui import QPixmap
 from PyQt5.QtWidgets import (
     QAction,
     QApplication,
+    QFileDialog,
     QFrame,
     QHBoxLayout,
+    QInputDialog,
     QLabel,
     QLineEdit,
     QMenu,
@@ -27,6 +31,8 @@ from ...social_sync import (
     FriendRequest,
     SocialSnapshot,
     SocialSyncClient,
+    SquadInfo,
+    SquadMessage,
 )
 from ...supabase_sync import load_profile_from_db, load_session_from_db
 from ..avatar_utils import render_avatar_pixmap
@@ -97,6 +103,43 @@ class _SocialTaskWorker(QThread):
             elif act == "recall":
                 ok, msg = client.recall_message(self._db, self._kwargs["message_id"])
                 self.done.emit(act, ok, msg, self._kwargs["message_id"])
+            elif act == "send_image":
+                ok, msg, dm = client.send_image_message(
+                    self._db, self._kwargs["peer_id"], Path(self._kwargs["image_path"])
+                )
+                self.done.emit(act, ok, msg, dm)
+            elif act == "dl_image":
+                local = client.download_chat_image(self._db, self._kwargs["remote_path"])
+                self.done.emit(
+                    act,
+                    bool(local),
+                    "",
+                    {"remote_path": self._kwargs["remote_path"], "local_path": local},
+                )
+            elif act == "squad_list":
+                ok, msg, items = client.list_my_squads(self._db)
+                self.done.emit(act, ok, msg, items)
+            elif act == "squad_create":
+                ok, msg, info = client.create_squad(
+                    self._db,
+                    self._kwargs["name"],
+                    accent_color=self._kwargs.get("accent_color", "#38BDF8"),
+                )
+                self.done.emit(act, ok, msg, info)
+            elif act == "squad_join":
+                ok, msg, info = client.join_squad_by_code(self._db, self._kwargs["invite_code"])
+                self.done.emit(act, ok, msg, info)
+            elif act == "squad_leave":
+                ok, msg = client.leave_squad(self._db, self._kwargs["squad_id"])
+                self.done.emit(act, ok, msg, self._kwargs["squad_id"])
+            elif act == "squad_msgs":
+                ok, msg, items = client.fetch_squad_messages(self._db, self._kwargs["squad_id"], limit=50)
+                self.done.emit(act, ok, msg, {"squad_id": self._kwargs["squad_id"], "messages": items})
+            elif act == "squad_send":
+                ok, msg, sm = client.send_squad_message(
+                    self._db, self._kwargs["squad_id"], self._kwargs["body"]
+                )
+                self.done.emit(act, ok, msg, sm)
         except Exception as exc:
             self.done.emit(self._action, False, str(exc), None)
         finally:
@@ -200,7 +243,12 @@ class FriendsChatView(QWidget):
         self._selected_peer_id: str = ""
         self._messages: list[DirectMessage] = []
         self._has_more_older = False
-        self._left_tab = "friends"  # "friends" | "requests"
+        self._left_tab = "friends"  # "friends" | "requests" | "squads"
+        self._squads: list[SquadInfo] = []
+        self._selected_squad_id: int = 0
+        self._squad_messages: list[SquadMessage] = []
+        self._image_cache_paths: dict[str, str] = {}
+        self._image_pending: set[str] = set()
         self._workers: list[_SocialTaskWorker] = []
         self._games_provider = lambda: []
         self._running_title_provider = lambda: ""
@@ -263,7 +311,7 @@ class FriendsChatView(QWidget):
         # ---- Left Column: My code, quick status, add friend, friends/requests ----
         left_card = QFrame()
         left_card.setObjectName("MonitorCard")
-        left_card.setFixedWidth(292)
+        left_card.setFixedWidth(324)
         ll = QVBoxLayout(left_card)
         ll.setContentsMargins(12, 12, 12, 12)
         ll.setSpacing(9)
@@ -313,9 +361,9 @@ class FriendsChatView(QWidget):
         add_row.addWidget(btn_add)
         ll.addLayout(add_row)
 
-        # Tabs: Friends | Requests
+        # Tabs: Friends | Requests | Squads
         tab_row = QHBoxLayout()
-        tab_row.setSpacing(6)
+        tab_row.setSpacing(4)
         self._btn_tab_friends = QPushButton("Bạn bè (0)")
         self._btn_tab_friends.setCheckable(True)
         self._btn_tab_friends.setFixedHeight(30)
@@ -326,8 +374,14 @@ class FriendsChatView(QWidget):
         self._btn_tab_requests.setFixedHeight(30)
         self._btn_tab_requests.setCursor(Qt.PointingHandCursor)
         self._btn_tab_requests.clicked.connect(lambda: self._switch_left_tab("requests"))
+        self._btn_tab_squads = QPushButton("Nhóm (0)")
+        self._btn_tab_squads.setCheckable(True)
+        self._btn_tab_squads.setFixedHeight(30)
+        self._btn_tab_squads.setCursor(Qt.PointingHandCursor)
+        self._btn_tab_squads.clicked.connect(lambda: self._switch_left_tab("squads"))
         tab_row.addWidget(self._btn_tab_friends, 1)
         tab_row.addWidget(self._btn_tab_requests, 1)
+        tab_row.addWidget(self._btn_tab_squads, 1)
         ll.addLayout(tab_row)
 
         # Scrollable list
@@ -363,18 +417,37 @@ class FriendsChatView(QWidget):
         hdr.setSpacing(10)
         self._chat_avatar_lbl = QLabel()
         self._chat_avatar_lbl.setFixedSize(38, 38)
+        self._chat_avatar_lbl.setCursor(Qt.PointingHandCursor)
+        self._chat_avatar_lbl.setToolTip("Bấm để xem hồ sơ bạn bè")
+        self._chat_avatar_lbl.mousePressEvent = lambda ev: self._open_peer_profile() if ev.button() == Qt.LeftButton else None
         self._chat_avatar_lbl.hide()
         hdr.addWidget(self._chat_avatar_lbl)
 
         hcol = QVBoxLayout()
         hcol.setSpacing(1)
-        self._chat_title_lbl = QLabel("Chọn một người bạn để trò chuyện")
+        self._chat_title_lbl = QLabel("Chọn một người bạn hoặc nhóm để trò chuyện")
         self._chat_title_lbl.setStyleSheet("font-size: 15px; font-weight: 800; color: #F8FAFC;")
-        self._chat_sub_lbl = QLabel("Nhắn văn bản nhẹ (≤ 500 ký tự) hoặc gửi thẻ mời chơi game.")
+        self._chat_sub_lbl = QLabel("Nhắn văn bản nhẹ (≤ 500 ký tự), gửi ảnh nén hoặc thẻ mời chơi game.")
         self._chat_sub_lbl.setStyleSheet("font-size: 11px; color: #94A3B8;")
         hcol.addWidget(self._chat_title_lbl)
         hcol.addWidget(self._chat_sub_lbl)
         hdr.addLayout(hcol, 1)
+
+        self._btn_peer_profile = QPushButton("Hồ sơ")
+        self._btn_peer_profile.setObjectName("SecondaryButton")
+        self._btn_peer_profile.setFixedHeight(32)
+        self._btn_peer_profile.setCursor(Qt.PointingHandCursor)
+        self._btn_peer_profile.clicked.connect(self._open_peer_profile)
+        self._btn_peer_profile.hide()
+        hdr.addWidget(self._btn_peer_profile)
+
+        self._btn_copy_squad_code = QPushButton("Chép mã")
+        self._btn_copy_squad_code.setObjectName("SecondaryButton")
+        self._btn_copy_squad_code.setFixedHeight(32)
+        self._btn_copy_squad_code.setCursor(Qt.PointingHandCursor)
+        self._btn_copy_squad_code.clicked.connect(self._copy_active_squad_code)
+        self._btn_copy_squad_code.hide()
+        hdr.addWidget(self._btn_copy_squad_code)
 
         self._btn_invite_game = QPushButton("Mời chơi")
         self._btn_invite_game.setObjectName("PlayButton")
@@ -410,6 +483,13 @@ class FriendsChatView(QWidget):
         # Composer row
         comp_row = QHBoxLayout()
         comp_row.setSpacing(8)
+        self._btn_send_img = QPushButton("Ảnh")
+        self._btn_send_img.setObjectName("SecondaryButton")
+        self._btn_send_img.setFixedSize(54, 38)
+        self._btn_send_img.setEnabled(False)
+        self._btn_send_img.setCursor(Qt.PointingHandCursor)
+        self._btn_send_img.setToolTip("Gửi ảnh đã nén nhẹ (≤ 95 KB JPEG)")
+        self._btn_send_img.clicked.connect(self._on_send_image_clicked)
         self._msg_edit = QLineEdit()
         self._msg_edit.setMaxLength(MAX_MESSAGE_LENGTH)
         self._msg_edit.setPlaceholderText("Nhập tin nhắn... (tối đa 500 ký tự)")
@@ -422,6 +502,7 @@ class FriendsChatView(QWidget):
         self._btn_send.setEnabled(False)
         self._btn_send.setCursor(Qt.PointingHandCursor)
         self._btn_send.clicked.connect(self._on_send_message)
+        comp_row.addWidget(self._btn_send_img)
         comp_row.addWidget(self._msg_edit, 1)
         comp_row.addWidget(self._btn_send)
         cl.addLayout(comp_row)
@@ -441,7 +522,9 @@ class FriendsChatView(QWidget):
         if sess is None:
             self._gate_stack.setCurrentIndex(0)
             self._selected_peer_id = ""
+            self._selected_squad_id = 0
             self._messages = []
+            self._squad_messages = []
             return
         self._gate_stack.setCurrentIndex(1)
         prof = load_profile_from_db(self.db)
@@ -471,19 +554,22 @@ class FriendsChatView(QWidget):
         for btn, active in (
             (self._btn_tab_friends, self._left_tab == "friends"),
             (self._btn_tab_requests, self._left_tab == "requests"),
+            (self._btn_tab_squads, self._left_tab == "squads"),
         ):
             btn.setChecked(active)
             btn.setStyleSheet(
                 f"QPushButton {{ background-color: {theme['card_hover']}; color: {theme['accent']}; "
-                f"border: 1px solid {theme['accent']}; border-radius: 7px; font-size: 11px; font-weight: 700; }}"
+                f"border: 1px solid {theme['accent']}; border-radius: 7px; font-size: 10px; font-weight: 700; padding: 0px 2px; }}"
                 if active
                 else f"QPushButton {{ background-color: transparent; color: {theme['text_muted']}; "
-                f"border: 1px solid {theme['border']}; border-radius: 7px; font-size: 11px; font-weight: 600; }}"
+                f"border: 1px solid {theme['border']}; border-radius: 7px; font-size: 10px; font-weight: 600; padding: 0px 2px; }}"
             )
 
     def _switch_left_tab(self, tab: str) -> None:
         self._left_tab = tab
         self._sync_tab_styles()
+        if tab == "squads" and load_session_from_db(self.db) is not None and not self._squads:
+            self._spawn("squad_list")
         self._render_left_list()
 
     def _copy_own_code(self) -> None:
@@ -502,12 +588,15 @@ class FriendsChatView(QWidget):
         if load_session_from_db(self.db) is None:
             return
         self._spawn("snapshot")
+        if self._left_tab == "squads":
+            self._spawn("squad_list")
 
     def apply_snapshot(self, snap: SocialSnapshot) -> None:
         self._snapshot = snap
         req_cnt = len(snap.incoming_requests) + len(snap.outgoing_requests)
         self._btn_tab_friends.setText(f"Bạn bè ({len(snap.friends)})")
         self._btn_tab_requests.setText(f"Lời mời ({req_cnt})")
+        self._btn_tab_squads.setText(f"Nhóm ({len(self._squads)})")
         self._render_left_list()
         if self._selected_peer_id:
             peer = self._find_friend(self._selected_peer_id)
@@ -521,7 +610,12 @@ class FriendsChatView(QWidget):
         self.badge_updated.emit(snap.total_badge)
 
     def poll_active_chat(self) -> None:
-        if not self._selected_peer_id or load_session_from_db(self.db) is None:
+        if load_session_from_db(self.db) is None:
+            return
+        if self._selected_squad_id > 0:
+            self._spawn("squad_msgs", squad_id=self._selected_squad_id)
+            return
+        if not self._selected_peer_id:
             return
         last_id = self._messages[-1].id if self._messages else None
         if last_id:
@@ -533,6 +627,12 @@ class FriendsChatView(QWidget):
         for f in self._snapshot.friends:
             if f.user_id == peer_id:
                 return f
+        return None
+
+    def _find_squad(self, squad_id: int) -> Optional[SquadInfo]:
+        for sq in self._squads:
+            if sq.id == squad_id:
+                return sq
         return None
 
     def _clear_vbox(self, layout: QVBoxLayout) -> None:
@@ -572,6 +672,62 @@ class FriendsChatView(QWidget):
                     row.clicked.connect(lambda checked=False, pid=f.user_id: self._select_peer(pid))
                     row.context_requested.connect(self._show_friend_menu)
                     self._left_list_lay.addWidget(row)
+        elif self._left_tab == "squads":
+            act_row = QWidget()
+            ar = QHBoxLayout(act_row)
+            ar.setContentsMargins(0, 2, 0, 6)
+            ar.setSpacing(6)
+            b_new = QPushButton("+ Tạo nhóm")
+            b_new.setObjectName("AccentButton")
+            b_new.setFixedHeight(28)
+            b_new.setStyleSheet("padding: 0px 8px; font-size: 11px; font-weight: 700;")
+            b_new.setCursor(Qt.PointingHandCursor)
+            b_new.clicked.connect(self._on_create_squad)
+            b_join = QPushButton("Vào bằng mã")
+            b_join.setObjectName("SecondaryButton")
+            b_join.setFixedHeight(28)
+            b_join.setStyleSheet("padding: 0px 8px; font-size: 11px;")
+            b_join.setCursor(Qt.PointingHandCursor)
+            b_join.clicked.connect(self._on_join_squad)
+            ar.addWidget(b_new, 1)
+            ar.addWidget(b_join, 1)
+            self._left_list_lay.addWidget(act_row)
+            if not self._squads:
+                empty = QLabel("Chưa tham gia nhóm (Squad) nào.\nTạo nhóm mới hoặc nhập mã SQ-XXXXXX (tối đa 15 người)!")
+                empty.setWordWrap(True)
+                empty.setAlignment(Qt.AlignCenter)
+                empty.setStyleSheet("color: #64748B; font-size: 12px; padding: 20px 8px;")
+                self._left_list_lay.addWidget(empty)
+            else:
+                theme = get_current_theme()
+                for sq in self._squads:
+                    selected = sq.id == self._selected_squad_id
+                    bg = theme["nav_active_bg"] if selected else "transparent"
+                    bd = sq.accent_color if selected else theme["border"]
+                    btn = QPushButton()
+                    btn.setFixedHeight(52)
+                    btn.setCursor(Qt.PointingHandCursor)
+                    btn.setContextMenuPolicy(Qt.CustomContextMenu)
+                    btn.setStyleSheet(
+                        f"QPushButton {{ background-color: {bg}; border: 1px solid {bd}; border-radius: 10px; text-align: left; }}"
+                        f"QPushButton:hover {{ background-color: {theme['card_hover']}; }}"
+                    )
+                    rl = QVBoxLayout(btn)
+                    rl.setContentsMargins(10, 6, 10, 6)
+                    rl.setSpacing(2)
+                    nl = QLabel(sq.name)
+                    nl.setAttribute(Qt.WA_TransparentForMouseEvents)
+                    nl.setStyleSheet(f"color: {theme['text_primary']}; font-size: 12px; font-weight: 700; background: transparent; border: none;")
+                    cl = QLabel(f"Mã mời: {sq.invite_code}")
+                    cl.setAttribute(Qt.WA_TransparentForMouseEvents)
+                    cl.setStyleSheet(f"color: {sq.accent_color or '#38BDF8'}; font-size: 10px; font-weight: 600; background: transparent; border: none;")
+                    rl.addWidget(nl)
+                    rl.addWidget(cl)
+                    btn.clicked.connect(lambda checked=False, sid=sq.id: self._select_squad(sid))
+                    btn.customContextMenuRequested.connect(
+                        lambda pos, s=sq, b=btn: self._show_squad_menu(s, b.mapToGlobal(pos))
+                    )
+                    self._left_list_lay.addWidget(btn)
         else:
             inc = self._snapshot.incoming_requests
             out = self._snapshot.outgoing_requests
@@ -666,6 +822,8 @@ class FriendsChatView(QWidget):
         self._spawn("add_friend", friend_code=code)
 
     def _select_peer(self, peer_id: str) -> None:
+        self._selected_squad_id = 0
+        self._squad_messages = []
         self._selected_peer_id = peer_id
         peer = self._find_friend(peer_id)
         self._update_chat_header(peer)
@@ -677,16 +835,54 @@ class FriendsChatView(QWidget):
             peer.unread_count = 0
             self._spawn("load_chat", peer_id=peer_id)
 
+    def _select_squad(self, squad_id: int) -> None:
+        self._selected_peer_id = ""
+        self._messages = []
+        self._has_more_older = False
+        self._selected_squad_id = squad_id
+        sq = self._find_squad(squad_id)
+        self._update_squad_header(sq)
+        self._render_left_list()
+        self._squad_messages = []
+        self._render_squad_messages()
+        if sq is not None:
+            self._spawn("squad_msgs", squad_id=squad_id)
+
+    def _update_squad_header(self, sq: Optional[SquadInfo]) -> None:
+        self._chat_avatar_lbl.hide()
+        self._btn_peer_profile.hide()
+        self._btn_invite_game.hide()
+        self._btn_load_older.hide()
+        self._btn_send_img.setEnabled(False)
+        if sq is None:
+            self._btn_copy_squad_code.hide()
+            self._msg_edit.setEnabled(False)
+            self._btn_send.setEnabled(False)
+            self._chat_title_lbl.setText("Chọn một nhóm để trò chuyện")
+            self._chat_sub_lbl.setText("Tạo nhóm hoặc nhập mã SQ-XXXXXX (tối đa 15 thành viên).")
+            return
+        self._btn_copy_squad_code.show()
+        self._msg_edit.setEnabled(True)
+        self._btn_send.setEnabled(True)
+        self._chat_title_lbl.setText(f"Nhóm: {sq.name}")
+        sub = f"Mã mời: {sq.invite_code}"
+        if sq.pinned_note:
+            sub += f" • {sq.pinned_note}"
+        self._chat_sub_lbl.setText(sub)
+
     def _update_chat_header(self, peer: Optional[FriendProfile]) -> None:
         theme = get_current_theme()
+        self._btn_copy_squad_code.hide()
         if peer is None:
             self._chat_avatar_lbl.hide()
+            self._btn_peer_profile.hide()
             self._btn_invite_game.hide()
             self._btn_load_older.hide()
             self._msg_edit.setEnabled(False)
             self._btn_send.setEnabled(False)
-            self._chat_title_lbl.setText("Chọn một người bạn để trò chuyện")
-            self._chat_sub_lbl.setText("Nhắn văn bản nhẹ (≤ 500 ký tự) hoặc gửi thẻ mời chơi game.")
+            self._btn_send_img.setEnabled(False)
+            self._chat_title_lbl.setText("Chọn một người bạn hoặc nhóm để trò chuyện")
+            self._chat_sub_lbl.setText("Nhắn văn bản nhẹ (≤ 500 ký tự), gửi ảnh nén hoặc thẻ mời chơi game.")
             return
         self._chat_avatar_lbl.setPixmap(
             render_avatar_pixmap(
@@ -701,9 +897,11 @@ class FriendsChatView(QWidget):
             )
         )
         self._chat_avatar_lbl.show()
+        self._btn_peer_profile.show()
         self._btn_invite_game.show()
         self._msg_edit.setEnabled(True)
         self._btn_send.setEnabled(True)
+        self._btn_send_img.setEnabled(True)
         self._chat_title_lbl.setText(f"{peer.display_name}  •  {peer.friend_code}")
         st_lbl = PRESENCE_MODES.get(peer.effective_status, {"label": "Ngoại tuyến"})["label"]
         if peer.effective_status == "offline":
@@ -714,6 +912,117 @@ class FriendsChatView(QWidget):
         elif peer.custom_status:
             extras.append(peer.custom_status)
         self._chat_sub_lbl.setText(" • ".join(extras))
+
+    def _open_peer_profile(self) -> None:
+        if not self._selected_peer_id:
+            return
+        peer = self._find_friend(self._selected_peer_id)
+        if peer is None:
+            return
+        from ..dialogs.friend_profile_dialog import FriendProfileDialog
+
+        dlg = FriendProfileDialog(peer, list(self._games_provider() or []), self)
+        dlg.invite_requested.connect(lambda _uid: self._on_invite_game_clicked())
+        dlg.exec_()
+
+    def _copy_active_squad_code(self) -> None:
+        sq = self._find_squad(self._selected_squad_id)
+        if sq and sq.invite_code:
+            QApplication.clipboard().setText(sq.invite_code)
+            self.toast_requested.emit(f"Đã sao chép mã nhóm: {sq.invite_code}", "success")
+
+    def _on_create_squad(self) -> None:
+        name, ok = QInputDialog.getText(self, "Tạo nhóm (Squad)", "Nhập tên nhóm (tối đa 40 ký tự):")
+        if ok and name.strip():
+            self._spawn("squad_create", name=name.strip(), accent_color=get_current_theme()["accent"])
+
+    def _on_join_squad(self) -> None:
+        code, ok = QInputDialog.getText(self, "Tham gia nhóm", "Nhập mã mời nhóm (VD: SQ-A1B2C3):")
+        if ok and code.strip():
+            self._spawn("squad_join", invite_code=code.strip().upper())
+
+    def _show_squad_menu(self, sq: SquadInfo, global_pos) -> None:
+        menu = QMenu(self)
+        a_copy = QAction(f"Sao chép mã mời ({sq.invite_code})", menu)
+        a_copy.triggered.connect(
+            lambda: (
+                QApplication.clipboard().setText(sq.invite_code),
+                self.toast_requested.emit(f"Đã sao chép mã nhóm: {sq.invite_code}", "success"),
+            )
+        )
+        menu.addAction(a_copy)
+        menu.addSeparator()
+        a_leave = QAction("Rời nhóm", menu)
+        a_leave.triggered.connect(lambda: self._confirm_leave_squad(sq))
+        menu.addAction(a_leave)
+        menu.exec_(global_pos)
+
+    def _confirm_leave_squad(self, sq: SquadInfo) -> None:
+        if QMessageBox.question(
+            self, "Rời nhóm", f"Rời khỏi nhóm '{sq.name}'?", QMessageBox.Yes | QMessageBox.No, QMessageBox.No
+        ) == QMessageBox.Yes:
+            self._spawn("squad_leave", squad_id=sq.id)
+
+    def _render_squad_messages(self, scroll_bottom: bool = True) -> None:
+        self._clear_vbox(self._msg_lay)
+        self._btn_load_older.hide()
+        sess = load_session_from_db(self.db)
+        my_id = sess.user_id if sess else ""
+        theme = get_current_theme()
+
+        if not self._squad_messages:
+            lbl = QLabel("Chưa có tin nhắn nhóm nào. Gửi lời chào đến anh em!" if self._selected_squad_id else "")
+            lbl.setAlignment(Qt.AlignCenter)
+            lbl.setStyleSheet("color: #64748B; font-size: 12px; padding: 30px;")
+            self._msg_lay.addWidget(lbl)
+            self._msg_lay.addStretch()
+            return
+
+        for msg in self._squad_messages:
+            mine = msg.sender_id == my_id
+            row = QHBoxLayout()
+            row.setContentsMargins(0, 0, 0, 0)
+            if mine:
+                row.addStretch(1)
+            bubble = QFrame()
+            bubble.setMaximumWidth(420)
+            bg = theme["accent"] if mine else "#1E293B"
+            fg = "#08101A" if mine else "#F1F5F9"
+            bubble.setStyleSheet(f"QFrame {{ background-color: {bg}; border-radius: 12px; border: none; }}")
+            bl = QVBoxLayout(bubble)
+            bl.setContentsMargins(12, 7, 12, 7)
+            bl.setSpacing(2)
+            if not mine:
+                nl = QLabel(msg.sender_name or "Thành viên")
+                nl.setStyleSheet("color: #38BDF8; font-size: 10px; font-weight: 800; background: transparent; border: none;")
+                bl.addWidget(nl)
+            txt = QLabel(msg.body)
+            txt.setWordWrap(True)
+            txt.setTextInteractionFlags(Qt.TextSelectableByMouse)
+            txt.setStyleSheet(f"color: {fg}; font-size: 13px; background: transparent; border: none;")
+            bl.addWidget(txt)
+            ts = (msg.created_at or "")[11:16]
+            if ts:
+                ml = QLabel(ts)
+                ml.setStyleSheet(
+                    f"color: {'rgba(8,16,26,0.68)' if mine else '#94A3B8'}; font-size: 9px; background: transparent; border: none;"
+                )
+                bl.addWidget(ml, 0, Qt.AlignRight if mine else Qt.AlignLeft)
+            row.addWidget(bubble)
+            if not mine:
+                row.addStretch(1)
+            wrap_w = QWidget()
+            wrap_w.setLayout(row)
+            self._msg_lay.addWidget(wrap_w)
+
+        self._msg_lay.addStretch()
+        if scroll_bottom:
+            QTimer.singleShot(
+                20,
+                lambda: self._msg_scroll.verticalScrollBar().setValue(
+                    self._msg_scroll.verticalScrollBar().maximum()
+                ),
+            )
 
     def _render_messages(self, scroll_bottom: bool = True) -> None:
         self._clear_vbox(self._msg_lay)
@@ -760,6 +1069,35 @@ class FriendsChatView(QWidget):
                 bl.addWidget(t_lbl)
                 bl.addWidget(g_lbl)
                 bl.addWidget(b_open)
+            elif msg.msg_type == "image":
+                bg = "#162033"
+                bubble.setStyleSheet(f"QFrame {{ background-color: {bg}; border: 1px solid #2A3752; border-radius: 12px; }}")
+                bl = QVBoxLayout(bubble)
+                bl.setContentsMargins(6, 6, 6, 6)
+                bl.setSpacing(4)
+                rpath = str((msg.meta or {}).get("image_path") or "")
+                lpath = self._image_cache_paths.get(rpath, "")
+                img_lbl = QLabel()
+                img_lbl.setAlignment(Qt.AlignCenter)
+                if lpath and Path(lpath).is_file():
+                    pm = QPixmap(lpath)
+                    if not pm.isNull():
+                        img_lbl.setPixmap(pm.scaled(260, 180, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+                    else:
+                        img_lbl.setText("[Ảnh không đọc được]")
+                        img_lbl.setStyleSheet("color: #94A3B8; font-size: 11px; padding: 12px; border: none;")
+                else:
+                    img_lbl.setText("Đang tải ảnh...")
+                    img_lbl.setStyleSheet("color: #94A3B8; font-size: 11px; padding: 16px; border: none;")
+                    if rpath and rpath not in self._image_pending:
+                        self._image_pending.add(rpath)
+                        self._spawn("dl_image", remote_path=rpath)
+                bl.addWidget(img_lbl)
+                ts = (msg.created_at or "")[11:16]
+                if ts:
+                    ml = QLabel(ts)
+                    ml.setStyleSheet("color: #94A3B8; font-size: 9px; background: transparent; border: none;")
+                    bl.addWidget(ml, 0, Qt.AlignRight if mine else Qt.AlignLeft)
             else:
                 bg = theme["accent"] if mine else "#1E293B"
                 fg = "#08101A" if mine else "#F1F5F9"
@@ -819,13 +1157,26 @@ class FriendsChatView(QWidget):
         self._spawn("load_chat", peer_id=self._selected_peer_id, before_id=self._messages[0].id)
 
     def _on_send_message(self) -> None:
-        if not self._selected_peer_id:
-            return
         text = self._msg_edit.text().strip()
         if not text:
             return
+        if self._selected_squad_id > 0:
+            self._msg_edit.clear()
+            self._spawn("squad_send", squad_id=self._selected_squad_id, body=text)
+            return
+        if not self._selected_peer_id:
+            return
         self._msg_edit.clear()
         self._spawn("send_msg", peer_id=self._selected_peer_id, body=text)
+
+    def _on_send_image_clicked(self) -> None:
+        if not self._selected_peer_id:
+            return
+        fp, _ = QFileDialog.getOpenFileName(
+            self, "Chọn ảnh gửi cho bạn bè (tự nén ≤ 95 KB)", "", "Ảnh (*.png *.jpg *.jpeg *.webp)"
+        )
+        if fp:
+            self._spawn("send_image", peer_id=self._selected_peer_id, image_path=fp)
 
     def _on_invite_game_clicked(self) -> None:
         if not self._selected_peer_id:
@@ -905,11 +1256,71 @@ class FriendsChatView(QWidget):
                 if appended:
                     self._messages.extend(appended)
                     self._render_messages(scroll_bottom=True)
-        elif action == "send_msg":
+        elif action in ("send_msg", "send_image"):
             if ok and isinstance(payload, DirectMessage):
                 if payload.recipient_id == self._selected_peer_id and all(m.id != payload.id for m in self._messages):
                     self._messages.append(payload)
                     self._render_messages(scroll_bottom=True)
+            elif not ok and msg:
+                self.toast_requested.emit(msg, "error")
+        elif action == "dl_image":
+            if isinstance(payload, dict):
+                rpath = str(payload.get("remote_path") or "")
+                lpath = str(payload.get("local_path") or "")
+                self._image_pending.discard(rpath)
+                if ok and lpath:
+                    self._image_cache_paths[rpath] = lpath
+                    if self._selected_peer_id:
+                        self._render_messages(scroll_bottom=False)
+        elif action == "squad_list":
+            if ok and isinstance(payload, list):
+                self._squads = payload
+                self._btn_tab_squads.setText(f"Nhóm ({len(self._squads)})")
+                if self._left_tab == "squads":
+                    self._render_left_list()
+                if self._selected_squad_id > 0:
+                    sq = self._find_squad(self._selected_squad_id)
+                    if sq is None:
+                        self._selected_squad_id = 0
+                        self._squad_messages = []
+                        self._update_squad_header(None)
+            elif msg:
+                self.toast_requested.emit(msg, "error")
+        elif action in ("squad_create", "squad_join"):
+            self.toast_requested.emit(msg, "success" if ok else "error")
+            if ok and isinstance(payload, SquadInfo):
+                if all(s.id != payload.id for s in self._squads):
+                    self._squads.insert(0, payload)
+                self._btn_tab_squads.setText(f"Nhóm ({len(self._squads)})")
+                self._left_tab = "squads"
+                self._sync_tab_styles()
+                self._select_squad(payload.id)
+        elif action == "squad_leave":
+            self.toast_requested.emit(msg, "info" if ok else "error")
+            if ok:
+                self._squads = [s for s in self._squads if s.id != payload]
+                self._btn_tab_squads.setText(f"Nhóm ({len(self._squads)})")
+                if self._selected_squad_id == payload:
+                    self._selected_squad_id = 0
+                    self._squad_messages = []
+                    self._update_squad_header(None)
+                    self._render_squad_messages()
+                self._render_left_list()
+        elif action == "squad_msgs":
+            if ok and isinstance(payload, dict) and payload.get("squad_id") == self._selected_squad_id:
+                items = list(payload.get("messages") or [])
+                if len(items) != len(self._squad_messages) or (
+                    items and self._squad_messages and items[-1].id != self._squad_messages[-1].id
+                ):
+                    self._squad_messages = items
+                    self._render_squad_messages(scroll_bottom=True)
+        elif action == "squad_send":
+            if ok and isinstance(payload, SquadMessage):
+                if payload.squad_id == self._selected_squad_id and all(
+                    m.id != payload.id for m in self._squad_messages
+                ):
+                    self._squad_messages.append(payload)
+                    self._render_squad_messages(scroll_bottom=True)
             elif not ok and msg:
                 self.toast_requested.emit(msg, "error")
         elif action == "recall":
@@ -922,7 +1333,9 @@ class FriendsChatView(QWidget):
     def refresh_theme(self) -> None:
         self._sync_tab_styles()
         self._render_left_list()
-        if self._selected_peer_id:
+        if self._selected_squad_id > 0:
+            self._render_squad_messages(scroll_bottom=False)
+        elif self._selected_peer_id:
             self._render_messages(scroll_bottom=False)
 
     def stop_workers(self) -> None:

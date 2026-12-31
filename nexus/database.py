@@ -120,6 +120,21 @@ class GameDatabase:
                     FOREIGN KEY (folder_id) REFERENCES folders(id) ON DELETE CASCADE
                 );
 
+                CREATE TABLE IF NOT EXISTS session_telemetry (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    game_id INTEGER NOT NULL,
+                    started_at TEXT NOT NULL,
+                    duration_seconds INTEGER NOT NULL DEFAULT 0,
+                    avg_cpu REAL NOT NULL DEFAULT 0.0,
+                    peak_cpu REAL NOT NULL DEFAULT 0.0,
+                    peak_ram_pct REAL NOT NULL DEFAULT 0.0,
+                    battery_start INTEGER,
+                    battery_end INTEGER,
+                    battery_drain INTEGER,
+                    FOREIGN KEY (game_id) REFERENCES games(id) ON DELETE CASCADE
+                );
+                CREATE INDEX IF NOT EXISTS idx_telemetry_game_started ON session_telemetry (game_id, started_at DESC);
+
                 CREATE INDEX IF NOT EXISTS idx_games_platform ON games(platform);
                 CREATE INDEX IF NOT EXISTS idx_games_exe ON games(executable_path);
                 CREATE INDEX IF NOT EXISTS idx_sessions_game ON play_sessions(game_id);
@@ -1249,3 +1264,63 @@ class GameDatabase:
                 """
             ).fetchall()
         return {int(r["id"]): int(r["cnt"]) for r in rows}
+
+    # ---------- Session Telemetry & Smart Recommendations ----------
+    def record_session_telemetry(
+        self,
+        game_id: int,
+        started_at: str,
+        duration_seconds: int,
+        avg_cpu: float = 0.0,
+        peak_cpu: float = 0.0,
+        peak_ram_pct: float = 0.0,
+        battery_start: Optional[int] = None,
+        battery_end: Optional[int] = None,
+        battery_drain: Optional[int] = None,
+    ) -> int:
+        with self._conn:
+            cur = self._conn.execute(
+                """
+                INSERT INTO session_telemetry
+                    (game_id, started_at, duration_seconds, avg_cpu, peak_cpu, peak_ram_pct,
+                     battery_start, battery_end, battery_drain)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    int(game_id),
+                    str(started_at or now_iso()),
+                    max(0, int(duration_seconds or 0)),
+                    round(float(avg_cpu or 0.0), 1),
+                    round(float(peak_cpu or 0.0), 1),
+                    round(float(peak_ram_pct or 0.0), 1),
+                    None if battery_start is None else int(battery_start),
+                    None if battery_end is None else int(battery_end),
+                    None if battery_drain is None else int(battery_drain),
+                ),
+            )
+            return int(cur.lastrowid or 0)
+
+    def get_game_telemetry_summary(self, limit: int = 8) -> list[dict[str, Any]]:
+        rows = self._conn.execute(
+            """
+            SELECT g.id AS game_id, g.title, g.platform,
+                   COUNT(t.id) AS sample_sessions,
+                   ROUND(AVG(t.avg_cpu), 1) AS avg_cpu,
+                   ROUND(MAX(t.peak_cpu), 1) AS peak_cpu,
+                   ROUND(MAX(t.peak_ram_pct), 1) AS peak_ram_pct,
+                   ROUND(AVG(t.battery_drain), 1) AS avg_battery_drain
+            FROM session_telemetry t
+            JOIN games g ON g.id = t.game_id
+            GROUP BY g.id
+            ORDER BY MAX(t.started_at) DESC
+            LIMIT ?
+            """,
+            (max(1, int(limit)),),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    def get_average_session_seconds_by_game(self) -> dict[int, int]:
+        rows = self._conn.execute(
+            "SELECT game_id, AVG(duration_seconds) AS avg_sec FROM play_sessions GROUP BY game_id"
+        ).fetchall()
+        return {int(r["game_id"]): int(round(r["avg_sec"] or 0)) for r in rows}
